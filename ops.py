@@ -1,0 +1,2694 @@
+"""Host monitor ops: geo block, file manager, users, ssh info, services, logs, updates, system, diagnose."""
+import base64
+import grp
+import hashlib
+import ipaddress
+import json
+import os
+import pwd
+import re
+import shutil
+import stat
+import subprocess
+import threading
+import time
+import urllib.request
+import zipfile
+from urllib.parse import quote, unquote, urlsplit
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATE_DIR = os.path.join(BASE_DIR, "state")
+GEO_STATE_PATH = os.path.join(STATE_DIR, "geo.json")
+GEO_LIST_PATH = os.path.join(STATE_DIR, "cn_list.json")
+DIAG_STATE_PATH = os.path.join(STATE_DIR, "diagnose.json")
+APNIC_URL = "https://ftp.apnic.net/apnic/stats/apnic/delegated-apnic-latest"
+IPDENY_V4_URL = "https://www.ipdeny.com/ipblocks/data/aggregated/cn-aggregated.zone"
+IPDENY_V6_URL = "https://www.ipdeny.com/ipv6/ipaddresses/blocks/cn.zone"
+NFT_TABLE = "ayane_geo"
+GEO_LIST_MAX_AGE = 7 * 86400
+MAX_READ_BYTES = 512 * 1024
+MAX_UPLOAD_BYTES = 16 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
+UPLOAD_CHUNK_MAX = 16 * 1024 * 1024
+UPLOAD_PART_PREFIX = ".ayane-upload-"
+UPLOAD_PART_SUFFIX = ".part"
+STREAM_BLOCK = 1024 * 1024
+
+def _load_cfg():
+    """读取与 monitor.py 共用的 config.json（只用于少量部署相关配置）。"""
+    try:
+        with open(os.path.join(BASE_DIR, "config.json"), "r", encoding="utf-8") as f:
+            d = json.load(f)
+            return d if isinstance(d, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+_CFG = _load_cfg()
+# 额外需要保护（禁止删除/重命名）和数据盘挂载点；来自 config.json 的 disk_mounts
+EXTRA_MOUNTS = [m for m in (_CFG.get("disk_mounts") or []) if isinstance(m, str) and m.startswith("/")]
+CHECK_MOUNTS = ["/"] + sorted({m for m in EXTRA_MOUNTS if m.rstrip("/")})
+
+PROTECTED_PATHS = {
+    "/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32", "/lib64", "/libx32",
+    "/media", "/mnt", "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/tmp",
+    "/usr", "/var",
+} | set(EXTRA_MOUNTS)
+# 受保护账号：root + 面板登录用户名 + config.json 里 protected_users 指定的系统账号
+PROTECTED_USERS = {"root"} | {
+    u for u in [str(_CFG.get("username") or "")] + [str(x) for x in (_CFG.get("protected_users") or [])] if u
+}
+
+
+# ---------------------------------------------------------------- helpers
+
+def _ensure_state_dir():
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+    except OSError:
+        pass
+
+
+def _read_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def _write_json(path, data):
+    _ensure_state_dir()
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def run(cmd, timeout=20, input_text=None, env=None):
+    try:
+        p = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout,
+            input=input_text, env=env,
+        )
+        return (p.stdout or ""), (p.stderr or ""), p.returncode
+    except subprocess.TimeoutExpired:
+        return "", "命令超时", 124
+    except OSError as e:
+        return "", str(e), 127
+
+
+def _q(query, key, default=""):
+    try:
+        v = query.get(key)
+        if v:
+            return v[0]
+    except Exception:
+        pass
+    return default
+
+
+def _now():
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+# ---------------------------------------------------------------- 海外拦截 (nftables)
+
+def _parse_apnic(text):
+    v4, v6 = [], []
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("|")
+        if len(parts) < 7:
+            continue
+        cc, kind, start, val, status = parts[1], parts[2], parts[3], parts[4], parts[6]
+        if cc != "CN" or status not in ("allocated", "assigned"):
+            continue
+        if kind == "ipv4":
+            try:
+                cnt = int(val)
+            except ValueError:
+                continue
+            if cnt <= 0 or (cnt & (cnt - 1)) != 0:
+                continue
+            prefix = 32 - (cnt.bit_length() - 1)
+            v4.append("%s/%d" % (start, prefix))
+        elif kind == "ipv6":
+            try:
+                plen = int(val)
+            except ValueError:
+                continue
+            if 0 <= plen <= 128:
+                v6.append("%s/%d" % (start, plen))
+    return v4, v6
+
+
+def _http_get(url, timeout=25):
+    req = urllib.request.Request(url, headers={"User-Agent": "host-resource-monitor/1.3"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def _parse_cidr_lines(text, want_v6):
+    out = []
+    for line in text.splitlines():
+        t = line.strip()
+        if not t or t.startswith("#") or "/" not in t:
+            continue
+        if want_v6 != (":" in t):
+            continue
+        _net, _sep, plen = t.partition("/")
+        if not plen.isdigit():
+            continue
+        plen = int(plen)
+        if want_v6 and 0 <= plen <= 128:
+            out.append(t)
+        elif (not want_v6) and 0 <= plen <= 32:
+            out.append(t)
+    return out
+
+
+def _fetch_cn_list(force=False):
+    data = _read_json(GEO_LIST_PATH, None)
+    now = time.time()
+    if (not force and isinstance(data, dict) and data.get("v4") and data.get("v6")
+            and now - float(data.get("updated_at") or 0) < GEO_LIST_MAX_AGE):
+        return data, None
+    v4, v6, src = [], [], ""
+    try:
+        v4 = _parse_cidr_lines(_http_get(IPDENY_V4_URL, timeout=25), False)
+        v6 = _parse_cidr_lines(_http_get(IPDENY_V6_URL, timeout=25), True)
+        src = "ipdeny"
+    except Exception:  # noqa: BLE001
+        v4, v6 = [], []
+    if len(v4) < 500 or len(v6) < 50:
+        try:
+            av4, av6 = _parse_apnic(_http_get(APNIC_URL, timeout=90))
+            if len(av4) >= 500:
+                v4, v6, src = av4, av6, "apnic"
+        except Exception:  # noqa: BLE001
+            pass
+    if len(v4) < 500:
+        if isinstance(data, dict) and data.get("v4"):
+            data["stale"] = True
+            return data, None
+        return None, "下载中国 IP 列表失败（ipdeny / apnic 均不可用）"
+    data = {"updated_at": now, "v4": v4, "v6": v6, "source": src}
+    _write_json(GEO_LIST_PATH, data)
+    return data, None
+
+
+def _geo_whitelist_nets(items):
+    wl4, wl6 = [], []
+    for item in (items or []):
+        try:
+            net = ipaddress.ip_network(str(item).strip(), strict=False)
+        except ValueError:
+            continue
+        (wl6 if net.version == 6 else wl4).append(str(net))
+    return wl4, wl6
+
+
+def _nft_script(data, whitelist=None):
+    v4, v6 = data["v4"], data["v6"]
+    wl4, wl6 = _geo_whitelist_nets(whitelist)
+    out = [
+        "table inet %s" % NFT_TABLE,
+        "delete table inet %s" % NFT_TABLE,
+        "table inet %s {" % NFT_TABLE,
+        "  set cn4 {",
+        "    type ipv4_addr; flags interval; auto-merge;",
+        "    elements = {",
+    ]
+    for i in range(0, len(v4), 200):
+        out.append("      " + ", ".join(v4[i:i + 200]) + ",")
+    out.append("    }")
+    out.append("  }")
+    out.append("  set cn6 {")
+    out.append("    type ipv6_addr; flags interval; auto-merge;")
+    out.append("    elements = {")
+    for i in range(0, len(v6), 200):
+        out.append("      " + ", ".join(v6[i:i + 200]) + ",")
+    out.append("    }")
+    out.append("  }")
+    out.append("  chain prerouting {")
+    out.append("    type filter hook prerouting priority -150; policy accept;")
+    out.append("    iif \"lo\" accept")
+    out.append("    ct state established,related accept")
+    out.append("    ip saddr { 0.0.0.0/32, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 255.255.255.255/32 } accept")
+    out.append("    ip6 saddr { ::1/128, fe80::/10, fc00::/7, ff00::/8 } accept")
+    out.append("    ip saddr @cn4 accept")
+    out.append("    ip6 saddr @cn6 accept")
+    if wl4:
+        out.append("    ip saddr { %s } accept" % ", ".join(wl4))
+    if wl6:
+        out.append("    ip6 saddr { %s } accept" % ", ".join(wl6))
+    out.append("    udp sport 68 udp dport 67 accept")
+    out.append("    udp sport 546 udp dport 547 accept")
+    out.append("    meta l4proto icmpv6 icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept")
+    out.append("    counter drop")
+    out.append("  }")
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
+def _geo_applied():
+    _, _, rc = run(["nft", "list", "chain", "inet", NFT_TABLE, "prerouting"], timeout=8)
+    return rc == 0
+
+
+def _geo_apply(enabled, force_list=False):
+    if not enabled:
+        run(["nft", "delete", "table", "inet", NFT_TABLE], timeout=10)
+        st = _read_json(GEO_STATE_PATH, {})
+        st.update({"enabled": False, "updated_at": _now()})
+        _write_json(GEO_STATE_PATH, st)
+        return {"ok": True, "enabled": False, "applied": False, "message": "已关闭海外拦截"}
+
+    data, err = _fetch_cn_list(force=force_list)
+    if err or not data:
+        return {"ok": False, "error": err or "无法获取中国 IP 列表"}
+    old_st = _read_json(GEO_STATE_PATH, {})
+    whitelist = old_st.get("whitelist") or []
+    script = _nft_script(data, whitelist)
+    out, errtext, rc = run(["nft", "-f", "-"], timeout=60, input_text=script)
+    if rc != 0:
+        return {"ok": False, "error": "应用 nftables 规则失败：%s" % (errtext or out or "unknown")[:300]}
+    st = {
+        "enabled": True,
+        "updated_at": _now(),
+        "list_updated_at": data.get("updated_at"),
+        "source": data.get("source") or "",
+        "v4": len(data["v4"]),
+        "v6": len(data["v6"]),
+        "whitelist": whitelist,
+    }
+    _write_json(GEO_STATE_PATH, st)
+    return {"ok": True, "enabled": True, "applied": True,
+            "message": "已开启海外拦截（放行中国大陆 + 内网，共 %d 条 IPv4 / %d 条 IPv6 网段）" % (len(data["v4"]), len(data["v6"]))}
+
+
+def geo_status():
+    st = _read_json(GEO_STATE_PATH, {})
+    data = _read_json(GEO_LIST_PATH, {})
+    enabled = bool(st.get("enabled"))
+    applied = _geo_applied()
+    blocked_packets = blocked_bytes = None
+    if applied:
+        out, _, _ = run(["nft", "list", "chain", "inet", NFT_TABLE, "prerouting"], timeout=8)
+        m = re.search(r"counter packets (\d+) bytes (\d+) drop", out or "")
+        if m:
+            blocked_packets = int(m.group(1))
+            blocked_bytes = int(m.group(2))
+    return {
+        "ok": True,
+        "enabled": enabled,
+        "applied": applied,
+        "v4": st.get("v4") or len(data.get("v4") or []),
+        "v6": st.get("v6") or len(data.get("v6") or []),
+        "updated_at": st.get("updated_at") or "",
+        "list_updated_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(data.get("updated_at") or 0))) if data.get("updated_at") else "",
+        "list_age_hours": round((time.time() - float(data.get("updated_at") or 0)) / 3600.0, 1) if data.get("updated_at") else None,
+        "source": data.get("source") or st.get("source") or "",
+        "whitelist": st.get("whitelist") or [],
+        "blocked_packets": blocked_packets,
+        "blocked_bytes": blocked_bytes,
+        "mode": "全部入站端口（prerouting 早于 DNAT，含 Docker 映射端口）",
+        "allow": "内网 127/8、10/8、172.16/12、192.168/16、100.64/10、169.254/16、IPv6 本地链路 + 中国大陆 IPv4/IPv6 + 已建立连接 + DHCP + 自定义白名单",
+    }
+
+
+def geo_refresh():
+    """强制重新下载中国 IP 列表；若拦截处于开启状态则用新列表重新应用规则。"""
+    data, err = _fetch_cn_list(force=True)
+    if err or not data:
+        return {"ok": False, "error": err or "无法获取中国 IP 列表"}
+    st = _read_json(GEO_STATE_PATH, {})
+    if st.get("enabled"):
+        r = _geo_apply(True)
+        if r.get("ok"):
+            r["message"] = "已更新中国 IP 列表并重新应用（%d 条 IPv4 / %d 条 IPv6 网段）" % (len(data["v4"]), len(data["v6"]))
+        return r
+    return {"ok": True, "message": "中国 IP 列表已更新（%d 条 IPv4 / %d 条 IPv6 网段）；拦截当前未开启，规则未应用" % (len(data["v4"]), len(data["v6"]))}
+
+
+def geo_whitelist_save(text):
+    """保存自定义放行 IP/CIDR 白名单（逗号/空格/换行分隔）。开启状态下立即重新应用规则。"""
+    items = [x for x in re.split(r"[\s,;]+", str(text or "").strip()) if x]
+    valid = []
+    for x in items:
+        try:
+            net = ipaddress.ip_network(x, strict=False)
+        except ValueError:
+            return {"ok": False, "error": "无效的 IP 或 CIDR：%s" % x[:60]}
+        valid.append(str(net))
+    if len(valid) > 200:
+        return {"ok": False, "error": "白名单最多 200 条"}
+    st = _read_json(GEO_STATE_PATH, {})
+    st["whitelist"] = valid
+    _write_json(GEO_STATE_PATH, st)
+    if st.get("enabled"):
+        r = _geo_apply(True)
+        if not r.get("ok"):
+            return r
+        r["message"] = "白名单已保存（%d 条）并重新应用规则" % len(valid)
+        return r
+    return {"ok": True, "message": "白名单已保存（%d 条）；拦截当前未开启" % len(valid), "whitelist": valid}
+
+
+# ---------------------------------------------------------------- 文件管理
+
+def _norm(path):
+    if path is None:
+        return None
+    s = str(path).strip()
+    if not s:
+        return None
+    return os.path.abspath(os.path.expanduser(s))
+
+
+def _owner(uid):
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return str(uid)
+
+
+def files_list(path):
+    p = _norm(path) or "/"
+    if not os.path.exists(p):
+        return {"ok": False, "error": "路径不存在：%s" % p}
+    if not os.path.isdir(p):
+        return {"ok": False, "error": "不是目录：%s" % p}
+    entries = []
+    try:
+        with os.scandir(p) as it:
+            for e in it:
+                if _is_upload_part(e.name):
+                    continue
+                try:
+                    st = e.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if e.is_symlink():
+                    typ = "link"
+                elif e.is_dir(follow_symlinks=False):
+                    typ = "dir"
+                else:
+                    typ = "file"
+                entries.append({
+                    "name": e.name,
+                    "path": os.path.join(p, e.name),
+                    "type": typ,
+                    "size": st.st_size,
+                    "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
+                    "mode": oct(st.st_mode & 0o7777)[2:].zfill(4),
+                    "owner": _owner(st.st_uid),
+                })
+    except OSError as e:
+        return {"ok": False, "error": "读取目录失败：%s" % e}
+    entries.sort(key=lambda x: (0 if x["type"] == "dir" else 1, x["name"].lower()))
+    total = len(entries)
+    parent = os.path.dirname(p) or "/"
+    return {"ok": True, "path": p, "parent": parent, "entries": entries[:1000], "total": total, "truncated": total > 1000}
+
+
+MAX_SEARCH_RESULTS = 200
+MAX_SEARCH_SCAN = 60000
+SKIP_SEARCH_ROOTS = {"/proc", "/sys", "/dev", "/run", "/snap", "/var/lib/docker"}
+
+
+def files_search(path, q):
+    p = _norm(path) or "/"
+    q = str(q or "").strip()
+    if not q:
+        return {"ok": False, "error": "请输入搜索关键字"}
+    if not os.path.isdir(p):
+        return {"ok": False, "error": "目录不存在：%s" % p}
+    ql = q.lower()
+    results = []
+    scanned = 0
+    truncated = False
+    for root, dirs, files in os.walk(p):
+        if p == "/":
+            dirs[:] = [d for d in dirs if os.path.join(root, d) not in SKIP_SEARCH_ROOTS]
+        for name in list(dirs) + list(files):
+            if _is_upload_part(name):
+                continue
+            scanned += 1
+            if scanned > MAX_SEARCH_SCAN:
+                truncated = True
+                break
+            if ql not in name.lower():
+                continue
+            full = os.path.join(root, name)
+            try:
+                st = os.lstat(full)
+            except OSError:
+                continue
+            if os.path.islink(full):
+                typ = "link"
+            elif os.path.isdir(full):
+                typ = "dir"
+            else:
+                typ = "file"
+            results.append({
+                "name": name,
+                "path": full,
+                "rel": os.path.relpath(full, p),
+                "type": typ,
+                "size": st.st_size,
+                "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
+                "mode": oct(st.st_mode & 0o7777)[2:].zfill(4),
+                "owner": _owner(st.st_uid),
+            })
+            if len(results) >= MAX_SEARCH_RESULTS:
+                truncated = True
+                break
+        if truncated:
+            break
+    return {"ok": True, "path": p, "q": q, "results": results, "count": len(results),
+            "scanned": scanned, "truncated": truncated}
+
+
+def files_read(path):
+    p = _norm(path)
+    if not p:
+        return {"ok": False, "error": "缺少 path"}
+    if not os.path.exists(p):
+        return {"ok": False, "error": "文件不存在"}
+    if os.path.isdir(p):
+        return {"ok": False, "error": "这是目录，不能读取"}
+    try:
+        size = os.path.getsize(p)
+        if size > MAX_READ_BYTES:
+            return {"ok": False, "error": "文件过大（%d 字节，编辑器上限 %d 字节）" % (size, MAX_READ_BYTES)}
+        raw = open(p, "rb").read()
+    except OSError as e:
+        return {"ok": False, "error": "读取失败：%s" % e}
+    binary = b"\x00" in raw[:4096]
+    content = "" if binary else raw.decode("utf-8", "replace")
+    return {"ok": True, "path": p, "size": size, "binary": binary, "content": content,
+            "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(os.path.getmtime(p)))}
+
+
+def files_download(path):
+    p = _norm(path)
+    if not p or not os.path.isfile(p):
+        return None
+    try:
+        size = os.path.getsize(p)
+        if size > MAX_DOWNLOAD_BYTES:
+            return {"ok": False, "error": "文件过大（上限 50MB）"}
+        raw = open(p, "rb").read()
+    except OSError as e:
+        return {"ok": False, "error": str(e)}
+    return os.path.basename(p), raw
+
+
+def files_save(path, content):
+    p = _norm(path)
+    if not p:
+        return {"ok": False, "error": "缺少 path"}
+    if os.path.isdir(p):
+        return {"ok": False, "error": "目标是目录"}
+    if not os.path.isdir(os.path.dirname(p)):
+        return {"ok": False, "error": "上级目录不存在"}
+    try:
+        mode = None
+        if os.path.exists(p):
+            mode = os.stat(p).st_mode & 0o7777
+        with open(p, "w", encoding="utf-8", newline="") as f:
+            f.write(str(content))
+        if mode is not None:
+            try:
+                os.chmod(p, mode)
+            except OSError:
+                pass
+    except OSError as e:
+        return {"ok": False, "error": "保存失败：%s" % e}
+    return {"ok": True, "path": p, "message": "已保存 %s" % p}
+
+
+def files_mkdir(path):
+    p = _norm(path)
+    if not p:
+        return {"ok": False, "error": "缺少 path"}
+    if os.path.exists(p):
+        return {"ok": False, "error": "已存在：%s" % p}
+    try:
+        os.makedirs(p)
+    except OSError as e:
+        return {"ok": False, "error": "创建失败：%s" % e}
+    return {"ok": True, "path": p, "message": "已创建目录 %s" % p}
+
+
+def files_newfile(path):
+    p = _norm(path)
+    if not p:
+        return {"ok": False, "error": "缺少 path"}
+    if os.path.exists(p):
+        return {"ok": False, "error": "已存在：%s" % p}
+    if not os.path.isdir(os.path.dirname(p)):
+        return {"ok": False, "error": "上级目录不存在"}
+    try:
+        with open(p, "x", encoding="utf-8"):
+            pass
+    except OSError as e:
+        return {"ok": False, "error": "创建失败：%s" % e}
+    return {"ok": True, "path": p, "message": "已创建文件 %s" % p}
+
+
+def files_delete(path):
+    p = _norm(path)
+    if not p:
+        return {"ok": False, "error": "缺少 path"}
+    if p in PROTECTED_PATHS:
+        return {"ok": False, "error": "受保护的系统目录不可删除：%s" % p}
+    if not os.path.lexists(p):
+        return {"ok": False, "error": "不存在：%s" % p}
+    try:
+        if os.path.islink(p) or os.path.isfile(p):
+            os.remove(p)
+        elif os.path.isdir(p):
+            shutil.rmtree(p)
+        else:
+            os.remove(p)
+    except OSError as e:
+        return {"ok": False, "error": "删除失败：%s" % e}
+    return {"ok": True, "path": p, "message": "已删除 %s" % p}
+
+
+def files_rename(path, new_path):
+    p = _norm(path)
+    n = _norm(new_path)
+    if not p or not n:
+        return {"ok": False, "error": "缺少 path / new_path"}
+    if p in PROTECTED_PATHS:
+        return {"ok": False, "error": "受保护的系统目录不可重命名"}
+    if not os.path.lexists(p):
+        return {"ok": False, "error": "不存在：%s" % p}
+    if os.path.lexists(n):
+        return {"ok": False, "error": "目标已存在：%s" % n}
+    if not os.path.isdir(os.path.dirname(n)):
+        return {"ok": False, "error": "目标上级目录不存在"}
+    try:
+        os.rename(p, n)
+    except OSError as e:
+        return {"ok": False, "error": "重命名失败：%s" % e}
+    return {"ok": True, "path": n, "message": "已重命名为 %s" % n}
+
+
+def files_upload(dir_path, name, content_b64):
+    d = _norm(dir_path)
+    if not d or not os.path.isdir(d):
+        return {"ok": False, "error": "目标目录不存在"}
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        return {"ok": False, "error": "文件名无效"}
+    try:
+        raw = base64.b64decode(content_b64 or "")
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "error": "上传数据解析失败"}
+    if len(raw) > MAX_UPLOAD_BYTES:
+        return {"ok": False, "error": "文件过大（上限 16MB）"}
+    target = os.path.join(d, name)
+    try:
+        with open(target, "wb") as f:
+            f.write(raw)
+    except OSError as e:
+        return {"ok": False, "error": "写入失败：%s" % e}
+    return {"ok": True, "path": target, "message": "已上传 %s（%d 字节）" % (name, len(raw))}
+
+
+# ---------------------------------------------------------------- 分片上传（类 SFTP 传输）
+
+def _is_upload_part(name):
+    n = str(name or "")
+    return n.startswith(UPLOAD_PART_PREFIX) and n.endswith(UPLOAD_PART_SUFFIX)
+
+
+def _valid_file_name(name):
+    n = str(name or "")
+    return bool(n) and "/" not in n and "\\" not in n and "\x00" not in n and n not in (".", "..")
+
+
+def _upload_part_path(d, name, total):
+    key = ("%s\0%s\0%d" % (d, name, total)).encode("utf-8", "surrogateescape")
+    h = hashlib.sha1(key).hexdigest()[:20]
+    return os.path.join(d, UPLOAD_PART_PREFIX + h + UPLOAD_PART_SUFFIX)
+
+
+def _upload_id(d, name, total):
+    raw = json.dumps({"d": d, "n": name, "s": total}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _parse_upload_id(uid):
+    try:
+        s = str(uid or "")
+        if not s or len(s) > 4096:
+            return None
+        obj = json.loads(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)).decode("utf-8"))
+        if not isinstance(obj, dict):
+            return None
+        d = _norm(obj.get("d"))
+        n = obj.get("n")
+        total = int(obj.get("s"))
+    except Exception:  # noqa: BLE001
+        return None
+    if not d or not os.path.isdir(d) or not _valid_file_name(n) or total < 0:
+        return None
+    return d, n, total
+
+
+def files_upload_init(dir_path, name, size):
+    d = _norm(dir_path)
+    if not d or not os.path.isdir(d):
+        return {"ok": False, "error": "目标目录不存在"}
+    name = str(name or "")
+    if not _valid_file_name(name):
+        return {"ok": False, "error": "文件名无效"}
+    try:
+        total = int(size)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "文件大小无效"}
+    if total < 0 or total > 1024 ** 4:
+        return {"ok": False, "error": "文件大小无效"}
+    uid = _upload_id(d, name, total)
+    if total == 0:
+        target = os.path.join(d, name)
+        try:
+            with open(target, "wb"):
+                pass
+        except OSError as e:
+            return {"ok": False, "error": "创建失败：%s" % e}
+        return {"ok": True, "id": uid, "offset": 0, "size": 0, "done": True, "path": target,
+                "message": "已上传 %s（0 字节）" % name}
+    part = _upload_part_path(d, name, total)
+    offset = 0
+    try:
+        if os.path.isfile(part):
+            offset = os.path.getsize(part)
+            if offset > total:
+                os.remove(part)
+                offset = 0
+    except OSError:
+        offset = 0
+    if offset >= total:
+        # 上次其实已全部分片写完但未来得及改名：直接完成
+        res = _finish_upload(d, name, total, part)
+        if res.get("ok"):
+            res["done"] = True
+            res["path"] = os.path.join(d, name)
+        return res
+    return {"ok": True, "id": uid, "offset": offset, "size": total, "done": False}
+
+
+def _finish_upload(d, name, total, part):
+    target = os.path.join(d, name)
+    try:
+        mode = None
+        if os.path.exists(target):
+            mode = os.stat(target).st_mode & 0o7777
+        os.replace(part, target)
+        os.chmod(target, mode if mode is not None else 0o644)
+    except OSError as e:
+        return {"ok": False, "error": "保存失败：%s" % e}
+    return {"ok": True, "path": target, "size": total, "message": "已上传 %s（%d 字节）" % (name, total)}
+
+
+def _drain(stream, length):
+    left = length
+    while left > 0:
+        try:
+            block = stream.read(min(65536, left))
+        except OSError:
+            break
+        if not block:
+            break
+        left -= len(block)
+
+
+def files_upload_chunk(uid, offset, stream, length):
+    """接收一个分片：从 stream 精确读取 length 字节，追加到 .part；写满后原子改名为目标文件。"""
+    try:
+        length = int(length)
+        offset = int(offset)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "分片参数无效"}
+    info = _parse_upload_id(uid)
+    if not info:
+        _drain(stream, length)
+        return {"ok": False, "error": "上传任务无效"}
+    d, name, total = info
+    if length <= 0 or length > UPLOAD_CHUNK_MAX or offset < 0 or offset + length > total or offset >= total:
+        _drain(stream, max(0, length))
+        return {"ok": False, "error": "分片大小无效"}
+    if not os.path.isdir(d):
+        _drain(stream, length)
+        return {"ok": False, "error": "目标目录不存在"}
+    part = _upload_part_path(d, name, total)
+    try:
+        cur = os.path.getsize(part) if os.path.isfile(part) else 0
+    except OSError:
+        cur = 0
+    if offset != cur:
+        _drain(stream, length)
+        return {"ok": False, "conflict": True, "offset": cur, "error": "偏移不匹配（服务器已有 %d 字节）" % cur}
+    written = 0
+    try:
+        with open(part, "r+b" if cur else "wb") as f:
+            f.seek(cur)
+            f.truncate(cur)
+            left = length
+            while left > 0:
+                block = stream.read(min(512 * 1024, left))
+                if not block:
+                    break
+                f.write(block)
+                written += len(block)
+                left -= len(block)
+    except OSError as e:
+        return {"ok": False, "incomplete": True, "offset": cur + written, "error": "写入失败：%s" % e}
+    if written < length:
+        return {"ok": False, "incomplete": True, "offset": cur + written,
+                "error": "连接中断（本片收到 %d/%d 字节），可继续重传" % (written, length)}
+    new_size = cur + written
+    if new_size < total:
+        return {"ok": True, "done": False, "offset": new_size, "size": total}
+    res = _finish_upload(d, name, total, part)
+    if res.get("ok"):
+        res["done"] = True
+        res["offset"] = new_size
+        res["size"] = total
+    return res
+
+
+def files_upload_cancel(uid):
+    info = _parse_upload_id(uid)
+    if not info:
+        return {"ok": False, "error": "上传任务无效"}
+    d, name, total = info
+    part = _upload_part_path(d, name, total)
+    try:
+        if os.path.isfile(part):
+            os.remove(part)
+    except OSError as e:
+        return {"ok": False, "error": "取消失败：%s" % e}
+    return {"ok": True, "message": "已取消上传"}
+
+
+# ---------------------------------------------------------------- 流式下载 + Range + 目录 zip 流
+
+def files_download_range(path, range_header=""):
+    """校验文件与 Range 头，返回流式发送所需信息。"""
+    p = _norm(path)
+    if not p or not os.path.isfile(p):
+        return {"ok": False, "status": 404, "error": "文件不存在"}
+    try:
+        size = os.path.getsize(p)
+    except OSError as e:
+        return {"ok": False, "status": 400, "error": str(e)}
+    start, end, partial = 0, size - 1, False
+    rh = (range_header or "").strip()
+    if rh.lower().startswith("bytes="):
+        spec = rh[6:].split(",", 1)[0].strip()
+        if "-" in spec:
+            a, b = spec.split("-", 1)
+            a, b = a.strip(), b.strip()
+            try:
+                if a == "":
+                    n = int(b)
+                    if n <= 0:
+                        raise ValueError
+                    start = max(0, size - n)
+                    end = size - 1
+                else:
+                    start = int(a)
+                    end = int(b) if b else size - 1
+                if start < 0 or end < start:
+                    raise ValueError
+                if size == 0 or start >= size:
+                    return {"ok": False, "status": 416, "error": "范围无效", "size": size}
+                end = min(end, size - 1)
+                partial = True
+            except ValueError:
+                return {"ok": False, "status": 416, "error": "范围无效", "size": size}
+    return {"ok": True, "path": p, "name": os.path.basename(p), "size": size,
+            "start": start, "end": end, "partial": partial}
+
+
+class _ZipStreamOut:
+    """只写不定位的输出流：让 zipfile 以数据描述符方式边压边写，不落盘。"""
+
+    def __init__(self, wfile):
+        self._w = wfile
+        self._pos = 0
+
+    def write(self, data):
+        self._w.write(data)
+        self._pos += len(data)
+        return len(data)
+
+    def flush(self):
+        try:
+            self._w.flush()
+        except OSError:
+            pass
+
+    def seekable(self):
+        return False
+
+    def writable(self):
+        return True
+
+    def readable(self):
+        return False
+
+    def tell(self):
+        return self._pos
+
+
+def zip_plan(path):
+    p = _norm(path)
+    if not p:
+        return {"ok": False, "error": "缺少 path"}
+    if not os.path.exists(p):
+        return {"ok": False, "error": "目录不存在"}
+    if not os.path.isdir(p):
+        return {"ok": False, "error": "不是目录：%s" % p}
+    base = os.path.basename(p.rstrip("/")) or "root"
+    return {"ok": True, "path": p, "name": base + ".zip"}
+
+
+def _zip_entry_name(base, rel):
+    rel = rel.replace(os.sep, "/")
+    return base if not rel else base + "/" + rel
+
+
+def files_zip_stream(dir_path, out):
+    """把目录边遍历边写成 zip 流（ZIP_DEFLATED，保留目录结构、空目录与中文名）。"""
+    plan = zip_plan(dir_path)
+    if not plan.get("ok"):
+        return plan
+    p, base = plan["path"], plan["name"][:-4]
+    zf = zipfile.ZipFile(_ZipStreamOut(out), "w", zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=1)
+    added = 0
+    skipped = 0
+    try:
+        for root, dirs, files in os.walk(p, followlinks=False):
+            dirs.sort()
+            files.sort()
+            dirs[:] = [d for d in dirs if not _is_upload_part(d)
+                        and not os.path.islink(os.path.join(root, d))]
+            relroot = os.path.relpath(root, p)
+            if relroot != ".":
+                arc = _zip_entry_name(base, relroot) + "/"
+                try:
+                    zi = zipfile.ZipInfo(arc)
+                    zi.external_attr = (0o40755 << 16) | 0x10
+                    zf.writestr(zi, b"")
+                except OSError:
+                    skipped += 1
+            for fn in files:
+                if _is_upload_part(fn):
+                    continue
+                fp = os.path.join(root, fn)
+                try:
+                    st = os.lstat(fp)
+                except OSError:
+                    skipped += 1
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    skipped += 1
+                    continue
+                arc = _zip_entry_name(base, os.path.relpath(fp, p))
+                try:
+                    zf.write(fp, arc, compress_type=zipfile.ZIP_DEFLATED, compresslevel=1)
+                    added += 1
+                except OSError:
+                    skipped += 1
+    except (BrokenPipeError, ConnectionResetError):
+        return {"ok": False, "aborted": True, "added": added, "skipped": skipped}
+    except OSError as e:
+        return {"ok": False, "error": "打包失败：%s" % e, "added": added, "skipped": skipped}
+    finally:
+        try:
+            zf.close()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+    return {"ok": True, "added": added, "skipped": skipped}
+
+
+GITHUB_MIRRORS = ("https://gh-proxy.com/", "https://ghproxy.net/")
+GITHUB_HOSTS = {"github.com", "raw.githubusercontent.com", "codeload.github.com",
+                "objects.githubusercontent.com", "gist.github.com", "gist.githubusercontent.com",
+                "release-assets.githubusercontent.com", "github-releases.githubusercontent.com",
+                "user-images.githubusercontent.com", "media.githubusercontent.com"}
+MAX_FETCH_BYTES = 2 * 1024 * 1024 * 1024
+
+
+def _fetch_candidates(url):
+    u = urlsplit(url)
+    host = (u.hostname or "").lower()
+    cands = []
+    if host in GITHUB_HOSTS or host.endswith(".githubusercontent.com"):
+        for m in GITHUB_MIRRORS:
+            cands.append((m + url, "加速镜像 " + (urlsplit(m).hostname or m)))
+    cands.append((url, "直连"))
+    return cands
+
+
+def _fetch_filename(url, resp, explicit):
+    nm = ""
+    if explicit:
+        nm = str(explicit).strip()
+    else:
+        cd = resp.headers.get("Content-Disposition", "") or ""
+        if cd:
+            m = re.search(r"filename\*\s*=\s*(?:UTF-8'')?([^;]+)", cd, re.I)
+            if m:
+                nm = unquote(m.group(1).strip().strip('"'))
+            if not nm:
+                m = re.search(r'filename\s*=\s*"?([^";]+)"?', cd, re.I)
+                if m:
+                    nm = m.group(1).strip()
+        if not nm:
+            upath = urlsplit(url).path
+            nm = unquote(upath.rstrip("/").rsplit("/", 1)[-1]) if upath else ""
+    nm = os.path.basename(str(nm).replace("\\", "/")).strip()
+    nm = re.sub(r"[\x00-\x1f]", "", nm)
+    if nm in ("", ".", ".."):
+        nm = "download.bin"
+    return nm[:180]
+
+
+def _unique_target(dirp, name):
+    target = os.path.join(dirp, name)
+    if not os.path.exists(target):
+        return target
+    stem, ext = os.path.splitext(name)
+    i = 1
+    while True:
+        cand = os.path.join(dirp, "%s (%d)%s" % (stem, i, ext))
+        if not os.path.exists(cand):
+            return cand
+        i += 1
+
+
+def _fmt_bytes(n):
+    n = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return ("%.0f %s" % (n, unit)) if unit in ("B", "KB") else ("%.1f %s" % (n, unit))
+        n /= 1024.0
+    return "%.1f GB" % n
+
+
+_FETCH_JOB = {
+    "running": False, "url": "", "dir": "", "name": "", "percent": None,
+    "done_bytes": 0, "total_bytes": 0, "speed": "", "eta": "", "source": "",
+    "message": "", "started_at": 0.0, "finished_at": 0.0, "ok": None,
+    "files": [], "log": [],
+}
+_FETCH_LOCK = threading.Lock()
+_FETCH_TASKS = []
+_FETCH_MAX_TASKS = 50
+_FETCH_SEQ = 0
+_FETCH_TASKS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state", "fetch_tasks.json")
+
+
+def _fj_update(**kw):
+    with _FETCH_LOCK:
+        _FETCH_JOB.update(kw)
+
+
+def _fetch_save_tasks():
+    try:
+        with _FETCH_LOCK:
+            data = []
+            for t in _FETCH_TASKS[:_FETCH_MAX_TASKS]:
+                c = dict(t)
+                c["log"] = list(t.get("log") or [])[-10:]
+                data.append(c)
+        d = os.path.dirname(_FETCH_TASKS_FILE)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        tmp = _FETCH_TASKS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, _FETCH_TASKS_FILE)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _fetch_load_tasks():
+    try:
+        with open(_FETCH_TASKS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:  # noqa: BLE001
+        return
+    if not isinstance(data, list):
+        return
+    for t in data[:_FETCH_MAX_TASKS]:
+        if not isinstance(t, dict):
+            continue
+        if t.get("running"):
+            t["running"] = False
+            t["ok"] = False
+            t["message"] = "服务重启，任务中断"
+            t["finished_at"] = t.get("finished_at") or time.time()
+        _FETCH_TASKS.append(t)
+
+
+_fetch_load_tasks()
+_FETCH_PROCS = {}  # 任务 id -> 下载子进程（aria2c），用于取消任务
+
+
+class _FetchCancelled(Exception):
+    pass
+
+
+def _fetch_job_cancelled():
+    with _FETCH_LOCK:
+        return bool(_FETCH_JOB.get("cancel"))
+
+
+def _fetch_job_id():
+    with _FETCH_LOCK:
+        return _FETCH_JOB.get("id")
+
+
+def _normalize_fetch_url(url):
+    url = str(url or "").strip()
+    if not url:
+        return None, "请输入下载链接"
+    low = url.lower()
+    if low.startswith("thunder://"):
+        raw = url[10:]
+        try:
+            pad = "=" * (-len(raw) % 4)
+            dec = base64.b64decode(raw + pad).decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            return None, "thunder 链接解析失败"
+        if dec.startswith("AA") and dec.endswith("ZZ") and len(dec) > 4:
+            dec = dec[2:-2]
+        if not re.match(r"^https?://", dec, re.I):
+            return None, "thunder 链接内容无效"
+        return dec, None
+    if low.startswith("ed2k://"):
+        info, err = _parse_ed2k(url)
+        if err:
+            return None, err
+        return info["url"], None
+    if low.startswith("magnet:?"):
+        return url, None
+    if not re.match(r"^(https?|ftp)://", url, re.I):
+        return None, "仅支持 http / https / ftp / magnet / thunder 链接"
+    return url.replace(" ", "%20"), None
+
+
+_AMULE_CFG = "/var/lib/amuled"
+_AMULE_INCOMING = "/var/lib/amuled/Incoming"
+_AMULE_ECPASS = "/var/lib/amuled/ecpass"
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _parse_ed2k(url):
+    """解析 ed2k://|file|name|size|hash|/ 链接，返回规范化信息。"""
+    url = str(url or "").strip()
+    parts = url.split("|")
+    if len(parts) < 5 or parts[0].lower() != "ed2k://" or parts[1].lower() != "file":
+        return None, "仅支持 ed2k 文件链接（ed2k://|file|文件名|大小|哈希|/）"
+    raw_name = parts[2].strip()
+    size = parts[3].strip()
+    h = parts[4].strip().lower()
+    if not raw_name or not size.isdigit() or not re.match(r"^[0-9a-f]{32}$", h):
+        return None, "ed2k 链接格式无效"
+    name = unquote(raw_name)
+    name = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", name).strip() or "ed2k_file"
+    canon = "ed2k://|file|%s|%s|%s|/" % (quote(name, safe=""), size, h)
+    # 保留链接中的直连来源段（|sources,ip:port|/），便于下载
+    ms = re.search(r"\|sources,([0-9A-Za-z.,:]+)\|", url)
+    if ms:
+        canon += "|sources,%s|/" % ms.group(1)
+    return {"name": name[:180], "size": int(size), "hash": h.upper(), "url": canon}, None
+
+
+def _amule_cmd(cmd, timeout=20):
+    pw = open(_AMULE_ECPASS, "r", encoding="utf-8").read().strip()
+    p = subprocess.run(
+        ["amulecmd", "-h", "127.0.0.1", "-p", "4712", "-P", pw, "-c", cmd],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout,
+    )
+    return _ANSI_RE.sub("", p.stdout or "")
+
+
+def _amule_downloads():
+    out = _amule_cmd("show dl")
+    items = []
+    cur = None
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith(">"):
+            line = line[1:].strip()
+        m = re.match(r"^([0-9A-Fa-f]{32})\s+(.+)$", line)
+        if m:
+            cur = {"hash": m.group(1).upper(), "name": m.group(2).strip(),
+                   "percent": None, "status": "", "speed": ""}
+            items.append(cur)
+            continue
+        m2 = re.search(r"\[([0-9.]+)%\]\s*(\d+)\s*/\s*(\d+)\s*(?:\(\d+\))?\s*-\s*(.*)$", line)
+        if m2 and cur is not None:
+            cur["percent"] = float(m2.group(1))
+            rest = m2.group(4)
+            segs = [x.strip() for x in rest.split(" - ")]
+            cur["status"] = segs[0] if segs else ""
+            sp = re.search(r"([0-9.]+)\s*([kKM]?B/s)", rest)
+            if sp:
+                cur["speed"] = sp.group(1) + " " + sp.group(2)
+    return items
+
+
+def _ed2k_find_incoming(name, size, since):
+    try:
+        entries = os.listdir(_AMULE_INCOMING)
+    except OSError:
+        return None
+    best = None
+    for fn in entries:
+        if fn.endswith(".part") or fn.endswith(".met") or fn.endswith(".aria2"):
+            continue
+        fp = os.path.join(_AMULE_INCOMING, fn)
+        try:
+            st = os.stat(fp)
+        except OSError:
+            continue
+        if not os.path.isfile(fp) or st.st_size != size:
+            continue
+        if fn == name:
+            return fp
+        if st.st_mtime >= since - 10 and (best is None or st.st_mtime > best[1]):
+            best = (fp, st.st_mtime)
+    return best[0] if best else None
+
+
+def _fetch_worker_ed2k(d, name, size, hash_, url):
+    started = time.time()
+    if not os.path.exists(_AMULE_ECPASS):
+        _fj_update(ok=False, message="下载失败：电驴服务（aMule）未配置")
+        return
+    _fj_update(source="电驴 aMule", total_bytes=size, message="正在连接电驴网络…")
+    try:
+        st = _amule_cmd("status")
+    except Exception as e:  # noqa: BLE001
+        _fj_update(ok=False, message="下载失败：无法连接电驴服务（%s）" % str(e)[:120])
+        return
+    if not re.search(r"eD2k:\s*Connected", st):
+        try:
+            _amule_cmd("connect")
+        except Exception:  # noqa: BLE001
+            pass
+    out = _amule_cmd("add " + url)
+    if "successful" not in out.lower():
+        detail = [x.strip() for x in out.splitlines() if x.strip()]
+        _fj_update(ok=False, message="下载失败：添加到电驴失败" + ("（%s）" % detail[-1][:120] if detail else ""))
+        return
+    _fj_update(message="正在等待电驴来源…")
+    deadline = started + 6 * 3600
+    seen = False
+    missing = 0
+    while time.time() < deadline:
+        if _fetch_job_cancelled():
+            try:
+                _amule_cmd("cancel " + hash_)
+            except Exception:  # noqa: BLE001
+                pass
+            _fj_update(ok=False, cancelled=True, message="已取消")
+            return
+        time.sleep(2)
+        try:
+            items = _amule_downloads()
+        except Exception:  # noqa: BLE001
+            continue
+        it = next((x for x in items if x["hash"] == hash_), None)
+        if it:
+            seen = True
+            missing = 0
+            pct = it.get("percent") or 0.0
+            status = (it.get("status") or "").lower()
+            if status.startswith("download") or status.startswith("complet") or status.startswith("hash"):
+                msg = "正在下载…"
+            elif status.startswith("paus"):
+                msg = "已暂停…"
+            else:
+                msg = "正在等待电驴来源…"
+            _fj_update(percent=pct, speed=it.get("speed", ""), done_bytes=int(size * pct / 100.0),
+                       total_bytes=size, message=msg)
+        elif seen:
+            missing += 1
+            if missing < 2:
+                continue
+            src = _ed2k_find_incoming(name, size, started)
+            if src:
+                try:
+                    target = _unique_target(d, name)
+                    _fj_update(percent=100, done_bytes=size, total_bytes=size, speed="", message="下载完成，正在移动到目标目录…")
+                    shutil.move(src, target)
+                except Exception as e:  # noqa: BLE001
+                    _fj_update(ok=False, message="下载完成但移动到目标目录失败：%s" % str(e)[:160])
+                    return
+                _fj_update(ok=True, percent=100, done_bytes=size, total_bytes=size, files=[target],
+                           speed="", message="已下载 %s（%s）" % (name, _fmt_bytes(size)))
+            else:
+                _fj_update(ok=False, message="下载失败：任务已从电驴中移除或取消")
+            return
+    try:
+        _amule_cmd("cancel " + hash_)
+    except Exception:  # noqa: BLE001
+        pass
+    _fj_update(ok=False, message="下载超时（6 小时未完成），已从电驴取消")
+
+
+def _aria2_parse_line(line):
+    m = re.search(r"\[#\w+\s+[0-9.]+[A-Za-z]*/[0-9.]+[A-Za-z]*\s*\((\d+)%\)(.*?)\]", line)
+    if not m:
+        return None
+    rest = m.group(2)
+    dl = re.search(r"DL:([0-9.]+[A-Za-z]+)", rest)
+    eta = re.search(r"ETA:([0-9a-z]+)", rest)
+    return int(m.group(1)), (dl.group(1) if dl else ""), (eta.group(1) if eta else "")
+
+
+def _aria2_cleanup_partial(d, started):
+    """取消 aria2 任务后清理本次产生的未完成文件（依据 *.aria2 控制文件）。"""
+    try:
+        for root, _dirs, fnames in os.walk(d):
+            for fn in fnames:
+                if not fn.endswith(".aria2"):
+                    continue
+                fp = os.path.join(root, fn)
+                try:
+                    if os.path.getmtime(fp) < started - 2:
+                        continue
+                except OSError:
+                    continue
+                base = fp[:-6]
+                try:
+                    os.remove(fp)
+                except OSError:
+                    pass
+                try:
+                    if os.path.isdir(base):
+                        shutil.rmtree(base, ignore_errors=True)
+                    elif os.path.isfile(base):
+                        os.remove(base)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def _fetch_worker_aria2(d, uris, name=None):
+    started = time.time()
+    cmd = [
+        "aria2c", "--dir=" + d, "--seed-time=0", "--follow-torrent=mem",
+        "--summary-interval=1", "--console-log-level=notice",
+        "--auto-file-renaming=true", "--allow-overwrite=false",
+        "--bt-stop-timeout=600", "--connect-timeout=30", "--timeout=30", "--max-tries=3",
+    ]
+    if name and len(uris) == 1 and not uris[0][0].lower().startswith("magnet:"):
+        cmd.append("--out=" + name)
+    for u, _ in uris:
+        cmd.append(u)
+    result_paths = []
+    rc = -1
+    tail = []
+    downloading = [False]
+    ansi_re = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+    jid = _fetch_job_id()
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        if jid is not None:
+            _FETCH_PROCS[jid] = proc
+        if _fetch_job_cancelled():
+            try:
+                proc.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+        for raw in proc.stdout:
+            line = raw.rstrip("\n")
+            if not line:
+                continue
+            clean = ansi_re.sub("", line)
+            tail.append(clean[:300])
+            if len(tail) > 60:
+                del tail[:-60]
+            p = _aria2_parse_line(clean)
+            if p:
+                _fj_update(percent=p[0], speed=p[1], eta=p[2])
+                if not downloading[0]:
+                    downloading[0] = True
+                    _fj_update(message="正在下载…")
+            # 完成提示：[NOTICE] Download complete: /path/to/file
+            m = re.search(r"Download complete:\s*(.+?)\s*$", clean)
+            if m:
+                rp = m.group(1).strip()
+                if rp and os.path.exists(rp):
+                    result_paths.append(rp)
+            # 结果表：gid|OK  |speed|/path/to/file
+            parts = clean.split("|")
+            if len(parts) >= 4 and parts[1].strip() == "OK":
+                rp = parts[-1].strip()
+                if rp and os.path.exists(rp):
+                    result_paths.append(rp)
+        rc = proc.wait()
+    except Exception as e:  # noqa: BLE001
+        tail.append(str(e))
+    finally:
+        if jid is not None:
+            _FETCH_PROCS.pop(jid, None)
+    if _fetch_job_cancelled():
+        _aria2_cleanup_partial(d, started)
+        _fj_update(ok=False, cancelled=True, message="已取消")
+        return
+    files = []
+    expanded = []
+    for fp in result_paths:
+        if os.path.isdir(fp):
+            for root, _dirs, fnames in os.walk(fp):
+                for fn in fnames:
+                    expanded.append(os.path.join(root, fn))
+        else:
+            expanded.append(fp)
+    for fp in expanded:
+        if fp not in files:
+            files.append(fp)
+    if not files:
+        # 回退：列出本次下载期间新增的文件（只认任务开始后写入的，排除未完成的 .aria2 控制文件）
+        for root, dirs, fnames in os.walk(d):
+            for fn in fnames:
+                fp = os.path.join(root, fn)
+                try:
+                    if os.path.getmtime(fp) >= started and not fn.endswith(".aria2"):
+                        files.append(fp)
+                except OSError:
+                    pass
+    total_size = 0
+    for fp in files:
+        try:
+            total_size += os.path.getsize(fp)
+        except OSError:
+            pass
+    if rc == 0 and files:
+        names = [os.path.basename(x) for x in files]
+        if len(names) > 3:
+            msg = "已下载 %d 个文件：%s 等（共 %s）" % (len(names), "、".join(names[:3]), _fmt_bytes(total_size))
+        else:
+            msg = "已下载 %s（%s）" % ("、".join(names), _fmt_bytes(total_size))
+        _fj_update(ok=True, files=files, percent=100, done_bytes=total_size, total_bytes=total_size, message=msg)
+    else:
+        detail = " / ".join(tail[-2:])[:200] if tail else ""
+        _fj_update(ok=False, files=files, message=("下载失败（rc=%d）" % rc) + ("：" + detail if detail else ""))
+
+
+def _fetch_worker_http(d, url, name):
+    errors = []
+    for u, label in _fetch_candidates(url):
+        tmp = None
+        try:
+            req = urllib.request.Request(u, headers={"User-Agent": "host-resource-monitor/1.4"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                fname = _fetch_filename(url, resp, name)
+                target = _unique_target(d, fname)
+                total_len = 0
+                try:
+                    total_len = int(resp.headers.get("Content-Length") or 0)
+                except ValueError:
+                    total_len = 0
+                _fj_update(source=label, total_bytes=total_len, done_bytes=0, percent=0 if total_len else None)
+                tmp = os.path.join(d, ".%s.part-%d" % (fname[:100], int(time.time() * 1000)))
+                total = 0
+                with open(tmp, "wb") as f:
+                    while True:
+                        if _fetch_job_cancelled():
+                            raise _FetchCancelled()
+                        chunk = resp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > MAX_FETCH_BYTES:
+                            raise ValueError("文件超过 2GB 上限")
+                        f.write(chunk)
+                        pct = min(99, int(total * 100 / total_len)) if total_len else None
+                        _fj_update(done_bytes=total, percent=pct)
+            os.replace(tmp, target)
+            tmp = None
+            _fj_update(ok=True, files=[target], percent=100, done_bytes=total,
+                       total_bytes=total_len or total, source=label,
+                       message="已下载 %s（%s，来源：%s）" % (os.path.basename(target), _fmt_bytes(total), label))
+            return
+        except _FetchCancelled:
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            _fj_update(ok=False, cancelled=True, message="已取消")
+            return
+        except Exception as e:  # noqa: BLE001
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            if _fetch_job_cancelled():
+                _fj_update(ok=False, cancelled=True, message="已取消")
+                return
+            errors.append("%s: %s" % (label, str(e)[:100]))
+    _fj_update(ok=False, message="下载失败（%s）" % "；".join(errors)[:400])
+
+
+def files_fetch_start(dir_path, url, name=None):
+    """启动后台下载任务：支持 http/https/ftp（GitHub 自动走加速镜像）、magnet 磁力链接、.torrent 种子链接、thunder:// 迅雷链接、ed2k:// 电驴链接。"""
+    global _FETCH_JOB, _FETCH_SEQ
+    d = _norm(dir_path)
+    if not d or not os.path.isdir(d):
+        return {"ok": False, "error": "目标目录不存在"}
+    url, err = _normalize_fetch_url(url)
+    if err:
+        return {"ok": False, "error": err}
+    with _FETCH_LOCK:
+        if _FETCH_JOB["running"]:
+            return {"ok": True, "running": True, "message": "已有下载任务进行中"}
+    is_magnet = url.lower().startswith("magnet:?")
+    is_torrent = (not is_magnet) and urlsplit(url).path.lower().endswith(".torrent")
+    is_ed2k = url.lower().startswith("ed2k://")
+    ed2k_info = None
+    if is_ed2k:
+        ed2k_info, eerr = _parse_ed2k(url)
+        if eerr:
+            return {"ok": False, "error": eerr}
+    if is_ed2k:
+        init_msg = "正在连接电驴网络…"
+    elif is_magnet or is_torrent:
+        init_msg = "正在解析磁力链接/种子…"
+    else:
+        init_msg = "正在连接…"
+    kind = "电驴链接" if is_ed2k else ("磁力链接" if is_magnet else ("种子链接" if is_torrent else "链接"))
+    with _FETCH_LOCK:
+        _FETCH_SEQ += 1
+        job = {
+            "id": _FETCH_SEQ, "kind": kind, "running": True, "url": url, "dir": d, "name": str(name or ""),
+            "percent": None, "done_bytes": 0, "total_bytes": 0, "speed": "", "eta": "", "source": "",
+            "message": init_msg, "started_at": time.time(), "finished_at": 0.0, "ok": None,
+            "files": [], "log": [], "cancel": False,
+        }
+        _FETCH_TASKS.insert(0, job)
+        del _FETCH_TASKS[_FETCH_MAX_TASKS:]
+        _FETCH_JOB = job
+    _fetch_save_tasks()
+
+    def runner():
+        try:
+            if is_ed2k:
+                _fetch_worker_ed2k(d, ed2k_info["name"], ed2k_info["size"], ed2k_info["hash"], ed2k_info["url"])
+            elif is_magnet:
+                _fetch_worker_aria2(d, [(url, "磁力链接")], name)
+            elif is_torrent:
+                _fetch_worker_aria2(d, _fetch_candidates(url), name)
+            else:
+                _fetch_worker_http(d, url, name if name else None)
+        except Exception as e:  # noqa: BLE001
+            _fj_update(ok=False, message="下载失败：%s" % str(e)[:200])
+        finally:
+            with _FETCH_LOCK:
+                _FETCH_JOB["running"] = False
+                _FETCH_JOB["finished_at"] = time.time()
+            _fetch_save_tasks()
+
+    threading.Thread(target=runner, daemon=True).start()
+    return {"ok": True, "running": True, "kind": kind, "message": "已开始下载"}
+
+
+def files_fetch_progress():
+    with _FETCH_LOCK:
+        j = dict(_FETCH_JOB)
+        j["log"] = list(_FETCH_JOB["log"])[-20:]
+    res = dict(j)
+    res["result_ok"] = j.get("ok")  # 任务结果：running 时为 None
+    res["ok"] = True  # 接口本身调用成功
+    return res
+
+
+def files_fetch_tasks():
+    """返回最近的下载任务列表（最新在前）：进行中 / 已完成 / 失败。"""
+    with _FETCH_LOCK:
+        tasks = []
+        for t in _FETCH_TASKS[:_FETCH_MAX_TASKS]:
+            c = dict(t)
+            c["log"] = list(t.get("log") or [])[-20:]
+            c["files"] = list(t.get("files") or [])
+            tasks.append(c)
+    return {"ok": True, "tasks": tasks, "running": any(bool(t.get("running")) for t in tasks)}
+
+
+def _fetch_cancel_current():
+    with _FETCH_LOCK:
+        job = _FETCH_JOB
+        if not job.get("running"):
+            return False
+        job["cancel"] = True
+        jid = job.get("id")
+        kind = job.get("kind") or ""
+        url = job.get("url") or ""
+    p = _FETCH_PROCS.get(jid)
+    if p is not None:
+        try:
+            p.terminate()
+        except Exception:  # noqa: BLE001
+            pass
+    if kind == "电驴链接" and url.lower().startswith("ed2k://"):
+        info, _err = _parse_ed2k(url)
+        if info:
+            try:
+                _amule_cmd("cancel " + info["hash"])
+            except Exception:  # noqa: BLE001
+                pass
+    return True
+
+
+def files_fetch_cancel(task_id=None):
+    with _FETCH_LOCK:
+        running = bool(_FETCH_JOB.get("running"))
+        jid = _FETCH_JOB.get("id")
+    if not running:
+        return {"ok": False, "error": "当前没有进行中的下载任务"}
+    if task_id not in (None, "", jid):
+        return {"ok": False, "error": "该任务已结束或不存在"}
+    _fetch_cancel_current()
+    return {"ok": True, "message": "正在取消下载任务…"}
+
+
+# ---------------------------------------------------------------- 用户管理
+
+def _shadow_map():
+    m = {}
+    try:
+        with open("/etc/shadow", "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.rstrip("\n").split(":")
+                if len(parts) >= 2:
+                    m[parts[0]] = parts[1]
+    except OSError:
+        pass
+    return m
+
+
+def _last_logins():
+    out, _, _ = run(["last", "-F", "-n", "400"], timeout=10)
+    res = {}
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split()
+        if not parts or parts[0] in ("wtmp", "reboot", "shutdown", "runlevel"):
+            continue
+        user = parts[0]
+        if user in res:
+            continue
+        host = parts[2] if len(parts) > 2 and not re.match(r"^[A-Z][a-z]{2}$", parts[2]) else ""
+        m = re.search(r"[A-Z][a-z]{2} [A-Z][a-z]{2} +\d+ [\d:]+ \d{4}", line)
+        when = m.group(0) if m else ""
+        res[user] = (when + (" · " + host if host else "")).strip()
+    return res
+
+
+def users_list():
+    shadow = _shadow_map()
+    lastmap = _last_logins()
+    try:
+        all_groups = grp.getgrall()
+    except Exception:  # noqa: BLE001
+        all_groups = []
+    users = []
+    for pw in pwd.getpwall():
+        if not (pw.pw_uid == 0 or 1000 <= pw.pw_uid < 65534):
+            continue
+        groups = [g.gr_name for g in all_groups if pw.pw_name in g.gr_mem]
+        try:
+            pgroup = grp.getgrgid(pw.pw_gid).gr_name
+            if pgroup not in groups:
+                groups.insert(0, pgroup)
+        except KeyError:
+            pass
+        sp = shadow.get(pw.pw_name, "")
+        locked = sp.startswith("!") or sp.startswith("*")
+        users.append({
+            "name": pw.pw_name,
+            "uid": pw.pw_uid,
+            "gid": pw.pw_gid,
+            "home": pw.pw_dir,
+            "shell": pw.pw_shell,
+            "groups": groups,
+            "sudo": pw.pw_uid == 0 or "sudo" in groups or "admin" in groups or "wheel" in groups,
+            "locked": locked,
+            "last_login": lastmap.get(pw.pw_name, ""),
+            "protected": pw.pw_name in PROTECTED_USERS,
+        })
+    users.sort(key=lambda x: (x["uid"] != 0, x["uid"]))
+    return {"ok": True, "users": users}
+
+
+def _valid_username(name):
+    return bool(re.match(r"^[a-z_][a-z0-9_-]{0,31}$", name or ""))
+
+
+def _valid_password(pw):
+    return isinstance(pw, str) and 6 <= len(pw) <= 128 and ":" not in pw and "\n" not in pw
+
+
+def _user_exists(name):
+    try:
+        pwd.getpwnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+def users_add(username, password, sudo=False, shell="/bin/bash"):
+    username = str(username or "").strip()
+    if not _valid_username(username):
+        return {"ok": False, "error": "用户名无效（小写字母/数字/_/-，以字母或 _ 开头，最长 32）"}
+    if _user_exists(username):
+        return {"ok": False, "error": "用户已存在：%s" % username}
+    if not _valid_password(password):
+        return {"ok": False, "error": "密码无效（6-128 位，不能包含冒号或换行）"}
+    if shell not in ("/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/zsh", "/bin/false", "/usr/sbin/nologin"):
+        shell = "/bin/bash"
+    cmd = ["useradd", "-m", "-s", shell]
+    if sudo:
+        cmd += ["-G", "sudo"]
+    cmd.append(username)
+    out, err, rc = run(cmd, timeout=30)
+    if rc != 0:
+        return {"ok": False, "error": "创建用户失败：%s" % (err or out).strip()[:300]}
+    out2, err2, rc2 = run(["chpasswd"], timeout=15, input_text="%s:%s\n" % (username, password))
+    if rc2 != 0:
+        return {"ok": False, "error": "用户已创建，但设置密码失败：%s" % (err2 or out2).strip()[:200]}
+    return {"ok": True, "message": "已创建用户 %s%s" % (username, "（加入 sudo 组）" if sudo else "")}
+
+
+def users_delete(username, remove_home=False):
+    username = str(username or "").strip()
+    if username in PROTECTED_USERS:
+        return {"ok": False, "error": "受保护的账号不可删除：%s" % username}
+    if not _user_exists(username):
+        return {"ok": False, "error": "用户不存在：%s" % username}
+    cmd = ["userdel"] + (["-r"] if remove_home else []) + [username]
+    out, err, rc = run(cmd, timeout=30)
+    if rc != 0:
+        return {"ok": False, "error": "删除失败：%s" % (err or out).strip()[:300]}
+    return {"ok": True, "message": "已删除用户 %s%s" % (username, "（含家目录）" if remove_home else "")}
+
+
+def users_passwd(username, password):
+    username = str(username or "").strip()
+    if not _user_exists(username):
+        return {"ok": False, "error": "用户不存在：%s" % username}
+    if not _valid_password(password):
+        return {"ok": False, "error": "密码无效（6-128 位，不能包含冒号或换行）"}
+    out, err, rc = run(["chpasswd"], timeout=15, input_text="%s:%s\n" % (username, password))
+    if rc != 0:
+        return {"ok": False, "error": "修改密码失败：%s" % (err or out).strip()[:200]}
+    return {"ok": True, "message": "已修改 %s 的密码" % username}
+
+
+def users_lock(username, lock=True):
+    username = str(username or "").strip()
+    if username in PROTECTED_USERS:
+        return {"ok": False, "error": "受保护的账号不可锁定/解锁：%s" % username}
+    if not _user_exists(username):
+        return {"ok": False, "error": "用户不存在：%s" % username}
+    out, err, rc = run(["usermod", "-L" if lock else "-U", username], timeout=15)
+    if rc != 0:
+        return {"ok": False, "error": "操作失败：%s" % (err or out).strip()[:200]}
+    return {"ok": True, "message": ("已锁定 " if lock else "已解锁 ") + username}
+
+
+# ---------------------------------------------------------------- SSH 登录信息
+
+def _ssh_auth_lines():
+    """从 /var/log/auth.log(.1) 提取 sshd 的登录/失败记录（毫秒级）。"""
+    files = [f for f in ("/var/log/auth.log.1", "/var/log/auth.log") if os.path.isfile(f)]
+    if not files:
+        return ""
+    out, _, rc = run(["grep", "-aEh", "sshd.*(Accepted |Failed |Invalid user)", *files], timeout=15)
+    return out or ""
+
+
+def _btmp_lines(limit=30):
+    """lastb 不可用时（Ubuntu 26.04 默认无 lastb）直接解析 /var/log/btmp（384 字节 utmp 记录）。"""
+    import struct
+    try:
+        with open("/var/log/btmp", "rb") as f:
+            data = f.read()
+    except OSError:
+        return []
+    recs = []
+    size = 384
+    for off in range(0, len(data) - size + 1, size):
+        rec = data[off:off + size]
+        if struct.unpack_from("<h", rec, 0)[0] not in (6, 7):
+            continue
+        line = rec[8:40].split(b"\0")[0].decode("utf-8", "replace")
+        user = rec[44:76].split(b"\0")[0].decode("utf-8", "replace")
+        host = rec[76:332].split(b"\0")[0].decode("utf-8", "replace")
+        sec = struct.unpack_from("<i", rec, 340)[0]
+        recs.append("%-8s %-12s %-16s %s" % (user[:8], line[:12], host[:16], time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(sec))))
+    return recs[-limit:]
+
+
+def ssh_info():
+    who_out, _, _ = run(["who"], timeout=6)
+    last_out, _, _ = run(["last", "-F", "-n", "30"], timeout=8)
+    lastb_out, _, _ = run(["lastb", "-n", "30"], timeout=8)
+    if not lastb_out.strip():
+        lastb_out = "\n".join(_btmp_lines(30))
+    # 优先从 auth.log 读取（约 0.1s）；没有时退回 journalctl 最近 3000 条
+    # （原来的 --since "7 days ago" 会全量扫描 1.8G journal，耗时约 18 秒，导致 SSH 登录页一直转圈）
+    j_out = _ssh_auth_lines()
+    if not j_out.strip():
+        j_out, _, _ = run(["journalctl", "-u", "ssh", "-n", "3000", "--no-pager", "-o", "short-iso"], timeout=15)
+    accepted, failed = [], []
+    for line in j_out.splitlines():
+        if "Accepted " in line:
+            accepted.append(line[:300])
+        elif "Failed " in line or "Invalid user" in line:
+            failed.append(line[:300])
+    cfg = {}
+    t_out, _, rc = run(["sshd", "-T"], timeout=8)
+    if rc == 0:
+        for key in ("port", "passwordauthentication", "permitrootlogin", "pubkeyauthentication", "maxauthtries"):
+            vals = re.findall(r"^%s (.+)$" % key, t_out, re.M)
+            if vals:
+                cfg[key] = ", ".join(sorted(set(vals)))
+    return {
+        "ok": True,
+        "who": [l for l in who_out.strip().splitlines() if l.strip()],
+        "last": [l for l in last_out.strip().splitlines() if l.strip()][:30],
+        "lastb": [l for l in lastb_out.strip().splitlines() if l.strip()][:30],
+        "accepted": accepted[-25:],
+        "failed": failed[-35:],
+        "config": cfg,
+    }
+
+
+# ---------------------------------------------------------------- 服务管理 (systemd)
+
+SERVICE_ACTIONS = ("start", "stop", "restart", "enable", "disable")
+UNIT_RE = re.compile(r"^[A-Za-z0-9_.@:\\-]+\.service$")
+
+
+def services_list():
+    out, _, rc = run(["systemctl", "list-units", "--type=service", "--all", "--no-legend", "--no-pager", "--plain"], timeout=15)
+    units = []
+    for line in out.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) < 4:
+            continue
+        units.append({
+            "name": parts[0], "load": parts[1], "active": parts[2], "sub": parts[3],
+            "description": (parts[4] if len(parts) > 4 else "")[:140],
+        })
+    out2, _, _ = run(["systemctl", "list-unit-files", "--type=service", "--no-legend", "--no-pager"], timeout=15)
+    states = {}
+    for line in out2.splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            states[parts[0]] = parts[1]
+    for u in units:
+        u["enabled"] = states.get(u["name"], "")
+    order = {"failed": 0, "activating": 1, "active": 2, "deactivating": 3, "inactive": 4}
+    units.sort(key=lambda x: (order.get(x["active"], 5), x["name"]))
+    return {"ok": True, "services": units, "failed": [u["name"] for u in units if u["active"] == "failed"], "total": len(units)}
+
+
+def service_action(name, action):
+    name = str(name or "").strip()
+    action = str(action or "").strip()
+    if action not in SERVICE_ACTIONS:
+        return {"ok": False, "error": "不支持的操作：%s" % action}
+    if not UNIT_RE.match(name):
+        return {"ok": False, "error": "服务名无效"}
+    out, err, rc = run(["systemctl", action, name], timeout=40)
+    msg = (out or err or "").strip()[:400]
+    return {"ok": rc == 0, "name": name, "action": action, "message": msg or ("已执行 %s %s" % (action, name))}
+
+
+def service_logs(name, lines=120):
+    name = str(name or "").strip()
+    if not UNIT_RE.match(name):
+        return {"ok": False, "error": "服务名无效"}
+    try:
+        lines = max(10, min(500, int(lines)))
+    except (TypeError, ValueError):
+        lines = 120
+    out, err, rc = run(["journalctl", "-u", name, "-n", str(lines), "--no-pager", "-o", "short-iso"], timeout=20)
+    if rc != 0 and not out:
+        return {"ok": False, "error": (err or "读取日志失败").strip()[:300]}
+    return {"ok": True, "name": name, "logs": out}
+
+
+# ---------------------------------------------------------------- 系统日志
+
+def logs_get(unit="", lines=200, q=""):
+    unit = str(unit or "").strip()
+    if unit and not re.match(r"^[A-Za-z0-9_.@:\\-]+(\.service|\.socket|\.timer)?$", unit):
+        return {"ok": False, "error": "unit 名称无效"}
+    try:
+        lines = max(10, min(1000, int(lines)))
+    except (TypeError, ValueError):
+        lines = 200
+    cmd = ["journalctl", "-n", str(lines), "--no-pager", "-o", "short-iso"]
+    if unit:
+        cmd += ["-u", unit]
+    out, err, rc = run(cmd, timeout=25)
+    if rc != 0 and not out:
+        return {"ok": False, "error": (err or "读取日志失败").strip()[:300]}
+    text = out
+    if q:
+        ql = q.lower()
+        text = "\n".join(l for l in text.splitlines() if ql in l.lower())
+    return {"ok": True, "unit": unit, "logs": text, "lines": lines}
+
+
+# ---------------------------------------------------------------- 软件更新 (apt)
+
+def updates_list():
+    out, err, rc = run(["apt", "list", "--upgradable"], timeout=45)
+    items = []
+    for line in out.splitlines():
+        m = re.match(r"^(\S+)/(\S+)\s+(\S+)\s+(\S+)\s+\[upgradable from: ([^\]]+)\]", line.strip())
+        if m:
+            items.append({"name": m.group(1), "repo": m.group(2), "version": m.group(3),
+                          "arch": m.group(4), "current": m.group(5)})
+    items.sort(key=lambda x: x["name"])
+    return {"ok": True, "count": len(items), "items": items[:300], "checked_at": _now(),
+            "error": "" if rc == 0 else (err or "").strip()[:200]}
+
+
+_UPD_JOB = {
+    "running": False, "kind": "", "total": 0, "done": 0, "current": "", "percent": 0,
+    "log": [], "started_at": 0.0, "finished_at": 0.0, "result_ok": None, "message": "",
+}
+_UPD_LOCK = threading.Lock()
+
+
+def _upd_set(**kw):
+    with _UPD_LOCK:
+        _UPD_JOB.update(kw)
+
+
+def _upd_log(text):
+    with _UPD_LOCK:
+        log = _UPD_JOB["log"]
+        log.append(text)
+        if len(log) > 400:
+            del log[:-400]
+
+
+def _upd_stream(cmd, kind, env):
+    """运行一条 apt 命令，把输出实时写入 _UPD_JOB 的日志和进度，返回 rc。"""
+    rc = -1
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                bufsize=1, env=env)
+        for raw in proc.stdout:
+            line = raw.rstrip("\r\n")
+            if not line:
+                continue
+            with _UPD_LOCK:
+                log = _UPD_JOB["log"]
+                log.append(line)
+                if len(log) > 400:
+                    del log[:-400]
+                if kind == "upgrade":
+                    m = re.match(r"^(Setting up|Unpacking|Preparing to unpack|Removing|Processing triggers for) (\S+)", line)
+                    if m:
+                        _UPD_JOB["current"] = m.group(2)
+                    if line.startswith("Setting up "):
+                        _UPD_JOB["done"] = min(_UPD_JOB["total"], _UPD_JOB["done"] + 1)
+                    t = _UPD_JOB["total"]
+                    if t > 0:
+                        _UPD_JOB["percent"] = min(99, int(_UPD_JOB["done"] * 100 / t))
+                else:
+                    if line.startswith(("Get:", "Hit:", "Ign:")):
+                        _UPD_JOB["done"] += 1
+        rc = proc.wait()
+    except Exception as e:  # noqa: BLE001
+        _upd_log("error: %s" % e)
+        rc = 127
+    return rc
+
+
+def _apt_failed_pkgs():
+    """从更新日志中解析下载失败的包名（Failed to fetch / Err:N 行里的 .deb 文件名）。"""
+    names = set()
+    with _UPD_LOCK:
+        lines = list(_UPD_JOB["log"])
+    for ln in lines:
+        m = re.search(r"(?:Failed to fetch|Err:\d+)\s+(\S+)", ln)
+        if m:
+            base = m.group(1).rstrip(".,;").rsplit("/", 1)[-1]
+            if base.endswith(".deb"):
+                names.add(base.split("_", 1)[0])
+    return names
+
+
+def _apt_upgrade_list():
+    """解析 `apt-get -s upgrade` 得到本次将被升级的包名列表。"""
+    out, _err, _rc = run(["apt-get", "-s", "upgrade"], timeout=120)
+    pkgs = []
+    grab = False
+    for line in out.splitlines():
+        if line.startswith("The following packages will be upgraded:"):
+            grab = True
+            continue
+        if grab:
+            if line.startswith((" ", "\t")):
+                pkgs.extend(line.split())
+            else:
+                break
+    return pkgs
+
+
+def _upd_worker(kind, total):
+    env = dict(os.environ, DEBIAN_FRONTEND="noninteractive", LC_ALL="C.UTF-8", LANG="C.UTF-8")
+    if kind == "refresh":
+        rc = _upd_stream(["stdbuf", "-oL", "-eL", "apt-get", "update"], kind, env)
+        ok = rc == 0
+        msg = "软件源已刷新" if ok else "刷新失败（rc=%d）" % rc
+        with _UPD_LOCK:
+            _UPD_JOB.update({"running": False, "finished_at": time.time(), "result_ok": ok,
+                             "message": msg, "percent": 100 if ok else _UPD_JOB["percent"], "current": ""})
+        return
+
+    apt_base = ["stdbuf", "-oL", "-eL", "apt-get", "-y",
+                "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
+                "-o", "Dpkg::Progress-Fancy=0",
+                "-o", "Acquire::http::Timeout=20", "-o", "Acquire::https::Timeout=20",
+                "-o", "Acquire::Retries=1"]
+    # 1) 先只下载软件包（带重试）：网络抖动 / 个别源超时（如 GitHub Pages）时自动重试
+    rc_dl = 0
+    for attempt in range(1, 4):
+        _upd_log("—— 下载软件包（第 %d 次）——" % attempt)
+        rc_dl = _upd_stream(apt_base + ["--download-only", "upgrade"], kind, env)
+        if rc_dl == 0:
+            break
+        if attempt < 3:
+            time.sleep(2)
+    # 2) 安装已下载的包
+    _upd_log("—— 安装升级 ——")
+    rc = _upd_stream(apt_base + ["upgrade"], kind, env)
+    partial = []
+    if rc != 0:
+        failed = _apt_failed_pkgs()
+        if failed:
+            rest = [p for p in _apt_upgrade_list() if p not in failed]
+            if rest:
+                _upd_log("以下软件包下载失败：%s，跳过它们继续升级其余 %d 个包…" % ("、".join(sorted(failed)), len(rest)))
+                rc = _upd_stream(apt_base + ["install", "--only-upgrade"] + rest, kind, env)
+                partial = sorted(failed)
+    ok = rc == 0
+    if ok and partial:
+        msg = "升级完成（%d 个包下载失败已跳过，可稍后重试：%s）" % (len(partial), "、".join(partial))
+    elif ok:
+        msg = "升级完成"
+    else:
+        msg = "升级未完全成功（rc=%d）" % rc
+    with _UPD_LOCK:
+        _UPD_JOB.update({"running": False, "finished_at": time.time(), "result_ok": ok,
+                         "message": msg, "percent": 100 if ok else _UPD_JOB["percent"], "current": ""})
+
+
+def updates_job_start(kind):
+    with _UPD_LOCK:
+        if _UPD_JOB["running"]:
+            return {"ok": True, "running": True, "message": "已有软件更新任务在进行中",
+                    "kind": _UPD_JOB["kind"], "total": _UPD_JOB["total"], "done": _UPD_JOB["done"],
+                    "percent": _UPD_JOB["percent"]}
+    total = 0
+    if kind == "upgrade":
+        try:
+            total = int(updates_list().get("count") or 0)
+        except Exception:  # noqa: BLE001
+            total = 0
+    with _UPD_LOCK:
+        _UPD_JOB.update({"running": True, "kind": kind, "total": total, "done": 0, "current": "",
+                         "percent": 0, "log": [], "started_at": time.time(), "finished_at": 0.0,
+                         "result_ok": None, "message": "正在升级软件包…" if kind == "upgrade" else "正在刷新软件源…"})
+    threading.Thread(target=_upd_worker, args=(kind, total), daemon=True).start()
+    return {"ok": True, "running": True, "kind": kind, "total": total, "done": 0, "percent": 0,
+            "message": "已开始" + ("升级" if kind == "upgrade" else "刷新软件源")}
+
+
+def updates_progress():
+    with _UPD_LOCK:
+        j = dict(_UPD_JOB)
+        log = list(_UPD_JOB["log"])
+    tail = "\n".join(log[-40:])[:4000]
+    return {
+        "ok": True,
+        "running": bool(j["running"]),
+        "kind": j["kind"],
+        "total": j["total"],
+        "done": j["done"],
+        "percent": j["percent"],
+        "current": j["current"],
+        "started_at": time.strftime("%H:%M:%S", time.localtime(j["started_at"])) if j["started_at"] else "",
+        "finished_at": time.strftime("%H:%M:%S", time.localtime(j["finished_at"])) if j["finished_at"] else "",
+        "result_ok": j["result_ok"],
+        "message": j["message"],
+        "output": tail,
+    }
+
+
+def updates_refresh():
+    return updates_job_start("refresh")
+
+
+def updates_upgrade():
+    return updates_job_start("upgrade")
+
+
+# ---------------------------------------------------------------- 磁盘 / 网络信息
+
+def system_info():
+    df_out, _, _ = run(["df", "-P", "-B1", "-x", "tmpfs", "-x", "devtmpfs", "-x", "squashfs", "-x", "overlay"], timeout=10)
+    disks = []
+    for line in df_out.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 6:
+            continue
+        try:
+            size, used, avail = int(parts[-5]), int(parts[-4]), int(parts[-3])
+        except ValueError:
+            continue
+        fsname, mount = " ".join(parts[:-5]), parts[-1]
+        # 过滤系统引导分区与伪文件系统（/boot、/boot/efi、efivarfs、snap 等），只显示数据磁盘
+        if mount == "/boot" or mount.startswith("/boot/") or mount.startswith("/snap") or fsname in ("efivarfs", "none", "shm"):
+            continue
+        disks.append({"fs": fsname, "size": size, "used": used, "avail": avail,
+                      "use": parts[-2].rstrip("%"), "mount": mount})
+    blocks = []
+    ls_out, _, _ = run(["lsblk", "-J", "-b", "-o", "NAME,SIZE,TYPE,MODEL,MOUNTPOINT,FSTYPE"], timeout=10)
+    try:
+        blocks = json.loads(ls_out or "{}").get("blockdevices", [])
+    except ValueError:
+        blocks = []
+
+    ip_out, _, _ = run(["ip", "-j", "addr", "show"], timeout=8)
+    try:
+        addrs = json.loads(ip_out or "[]")
+    except ValueError:
+        addrs = []
+    nics = []
+    for a in addrs:
+        name = a.get("ifname", "")
+        if not name:
+            continue
+        v4 = [x.get("local", "") + "/" + str(x.get("prefixlen", "")) for x in a.get("addr_info", []) if x.get("family") == "inet"]
+        v6 = [x.get("local", "") + "/" + str(x.get("prefixlen", "")) for x in a.get("addr_info", []) if x.get("family") == "inet6"]
+        rx = tx = 0
+        try:
+            rx = int(open("/sys/class/net/%s/statistics/rx_bytes" % name).read().strip())
+            tx = int(open("/sys/class/net/%s/statistics/tx_bytes" % name).read().strip())
+        except (OSError, ValueError):
+            pass
+        speed = ""
+        try:
+            s = open("/sys/class/net/%s/speed" % name).read().strip()
+            if s and s != "-1":
+                speed = s + " Mbps"
+        except OSError:
+            pass
+        try:
+            oper = open("/sys/class/net/%s/operstate" % name).read().strip()
+        except OSError:
+            oper = ""
+        nics.append({"name": name, "state": oper, "mac": a.get("address", ""), "mtu": a.get("mtu"),
+                     "speed": speed, "ipv4": v4, "ipv6": v6, "rx": rx, "tx": tx})
+
+    ss_out, _, _ = run(["ss", "-H", "-ltnup"], timeout=10)
+    listening = []
+    for line in ss_out.splitlines():
+        parts = line.split(None, 6)
+        if len(parts) < 6:
+            continue
+        proc = ""
+        if len(parts) > 6:
+            m = re.search(r'\("([^"]+)"', parts[6])
+            proc = m.group(1) if m else ""
+        listening.append({"proto": parts[0], "local": parts[4], "proc": proc})
+    listening.sort(key=lambda x: (x["proto"], x["local"]))
+
+    route_out, _, _ = run(["ip", "-j", "route", "show", "default"], timeout=8)
+    try:
+        routes = json.loads(route_out or "[]")
+    except ValueError:
+        routes = []
+
+    return {"ok": True, "disks": disks, "blocks": blocks, "nics": nics, "listening": listening[:200],
+            "listening_total": len(listening), "routes": routes}
+
+
+# ---------------------------------------------------------------- 自动纠错
+
+SAFE_FIX_IDS = ("failed_units", "disk_cleanup", "apt_lock", "time_sync", "docker_unhealthy", "memory_caches", "nginx_start")
+
+
+def _mem_info():
+    d = {}
+    try:
+        for line in open("/proc/meminfo", encoding="utf-8").read().splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                m = re.match(r"\s*(\d+)", v)
+                if m:
+                    d[k.strip()] = int(m.group(1)) * 1024
+    except OSError:
+        pass
+    return d
+
+
+def _disk_pct(mount):
+    try:
+        st = os.statvfs(mount)
+        total = st.f_blocks * st.f_frsize
+        avail = st.f_bavail * st.f_frsize
+        if total <= 0:
+            return None
+        return round((total - avail) / total * 100.0, 1)
+    except OSError:
+        return None
+
+
+def diagnose_run():
+    items = []
+
+    # 1) failed systemd units
+    out, _, _ = run(["systemctl", "--failed", "--no-legend", "--plain"], timeout=10)
+    failed = []
+    for line in out.splitlines():
+        parts = line.split()
+        if parts:
+            failed.append(parts[0])
+    if failed:
+        items.append({"id": "failed_units", "title": "失败的 systemd 单元", "status": "error",
+                      "detail": "、".join(failed[:20]), "fixable": True, "fix_label": "重置并重启"})
+    else:
+        items.append({"id": "failed_units", "title": "失败的 systemd 单元", "status": "ok", "detail": "无失败单元", "fixable": False})
+
+    # 2) disk usage
+    disk_issues = []
+    for mount in CHECK_MOUNTS:
+        if not os.path.isdir(mount):
+            continue
+        pct = _disk_pct(mount)
+        if pct is not None and pct >= 80:
+            disk_issues.append("%s 已用 %s%%" % (mount, pct))
+    if disk_issues:
+        worst = max(float(x.split("已用 ")[1].rstrip("%")) for x in disk_issues)
+        items.append({"id": "disk_cleanup", "title": "磁盘空间", "status": "error" if worst >= 90 else "warn",
+                      "detail": "；".join(disk_issues), "fixable": True, "fix_label": "清理 apt 缓存与旧日志"})
+    else:
+        items.append({"id": "disk_cleanup", "title": "磁盘空间", "status": "ok", "detail": "各挂载点使用率 < 80%", "fixable": False})
+
+    # 3) memory
+    mem = _mem_info()
+    total = mem.get("MemTotal", 0)
+    avail = mem.get("MemAvailable", 0)
+    if total:
+        pct_avail = avail / total * 100.0
+        if pct_avail < 6:
+            items.append({"id": "memory_caches", "title": "可用内存", "status": "warn",
+                          "detail": "可用内存仅 %.1f%%（%.1f GB / %.1f GB）" % (pct_avail, avail / 1073741824.0, total / 1073741824.0),
+                          "fixable": True, "fix_label": "释放页缓存"})
+        else:
+            items.append({"id": "memory_caches", "title": "可用内存", "status": "ok",
+                          "detail": "可用 %.1f GB / %.1f GB" % (avail / 1073741824.0, total / 1073741824.0), "fixable": False})
+
+    # 4) stale apt locks
+    locks = ["/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock", "/var/lib/apt/lists/lock", "/var/cache/apt/archives/lock"]
+    lock_present = [p for p in locks if os.path.exists(p)]
+    p_out, _, _ = run(["pgrep", "-x", "apt|apt-get|dpkg|unattended-upgr|aptitude"], timeout=6)
+    running_apt = bool(p_out.strip())
+    if lock_present and not running_apt:
+        items.append({"id": "apt_lock", "title": "apt/dpkg 锁文件", "status": "warn",
+                      "detail": "存在锁文件但没有 apt/dpkg 进程在运行（上次异常中断残留）", "fixable": True, "fix_label": "清理残留锁"})
+    else:
+        items.append({"id": "apt_lock", "title": "apt/dpkg 锁文件", "status": "ok",
+                      "detail": "apt 运行中" if running_apt else "无残留锁", "fixable": False})
+
+    # 5) nginx
+    nginx_bin = shutil.which("nginx")
+    if nginx_bin:
+        n_out, n_err, n_rc = run(["nginx", "-t"], timeout=10)
+        if n_rc != 0:
+            items.append({"id": "nginx_cfg", "title": "nginx 配置检查", "status": "error",
+                          "detail": ((n_err or n_out).strip().splitlines()[-1] if (n_err or n_out).strip() else "nginx -t 失败")[:200],
+                          "fixable": False})
+        else:
+            act, _, _ = run(["systemctl", "is-active", "nginx"], timeout=6)
+            enabled, _, _ = run(["systemctl", "is-enabled", "nginx"], timeout=6)
+            if act.strip() != "active" and enabled.strip() == "enabled":
+                items.append({"id": "nginx_start", "title": "nginx 服务", "status": "warn",
+                              "detail": "nginx 已设开机自启但当前未运行", "fixable": True, "fix_label": "启动 nginx"})
+            else:
+                items.append({"id": "nginx_cfg", "title": "nginx 配置检查", "status": "ok",
+                              "detail": "配置有效 · 服务 %s" % (act.strip() or "unknown"), "fixable": False})
+
+    # 6) time sync
+    t_out, _, _ = run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"], timeout=6)
+    if t_out.strip() != "yes":
+        items.append({"id": "time_sync", "title": "时间同步 (NTP)", "status": "warn",
+                      "detail": "系统时间未同步（NTPSynchronized=%s）" % (t_out.strip() or "no"),
+                      "fixable": True, "fix_label": "重启 systemd-timesyncd"})
+    else:
+        items.append({"id": "time_sync", "title": "时间同步 (NTP)", "status": "ok", "detail": "已同步", "fixable": False})
+
+    # 7) docker unhealthy containers
+    d_out, _, d_rc = run(["docker", "ps", "--filter", "health=unhealthy", "--format", "{{.Names}}"], timeout=12)
+    bad_containers = [x.strip() for x in d_out.splitlines() if x.strip()] if d_rc == 0 else []
+    if bad_containers:
+        items.append({"id": "docker_unhealthy", "title": "Docker 容器健康", "status": "warn",
+                      "detail": "不健康容器：" + "、".join(bad_containers[:10]), "fixable": True, "fix_label": "重启这些容器"})
+    else:
+        items.append({"id": "docker_unhealthy", "title": "Docker 容器健康", "status": "ok", "detail": "无不健康容器", "fixable": False})
+
+    # 8) load
+    try:
+        la = os.getloadavg()[0]
+        cores = os.cpu_count() or 1
+        if la > cores * 1.5:
+            items.append({"id": "load", "title": "系统负载", "status": "warn",
+                          "detail": "1 分钟负载 %.2f（%d 核）" % (la, cores), "fixable": False})
+        else:
+            items.append({"id": "load", "title": "系统负载", "status": "ok",
+                          "detail": "1 分钟负载 %.2f（%d 核）" % (la, cores), "fixable": False})
+    except OSError:
+        pass
+
+    st = _read_json(DIAG_STATE_PATH, {})
+    return {"ok": True, "items": items, "checked_at": _now(),
+            "auto_fix": bool(st.get("auto_fix")), "last_auto_run": st.get("last_run") or "",
+            "last_auto_actions": st.get("last_actions") or []}
+
+
+def memory_release():
+    """一键释放内存：清空页缓存 / dentry / inode（drop_caches=3），不影响进程与已分配内存。"""
+    before = _mem_info()
+    avail_before = before.get("MemAvailable", 0)
+    try:
+        with open("/proc/sys/vm/drop_caches", "w") as f:
+            f.write("3\n")
+    except OSError as e:
+        return {"ok": False, "error": "释放失败：%s" % e}
+    time.sleep(0.6)
+    after = _mem_info()
+    avail_after = after.get("MemAvailable", 0)
+    total = after.get("MemTotal", 0)
+    freed = max(0, avail_after - avail_before)
+    return {
+        "ok": True,
+        "freed": freed,
+        "avail_before": avail_before,
+        "avail_after": avail_after,
+        "total": total,
+        "message": "已释放 %.2f GB 内存（可用 %.2f GB → %.2f GB）" % (
+            freed / 1073741824.0, avail_before / 1073741824.0, avail_after / 1073741824.0),
+    }
+
+
+def diagnose_fix(fix_id):
+    actions = []
+
+    def act(desc, ok, detail=""):
+        actions.append({"action": desc, "ok": bool(ok), "detail": (detail or "")[:300]})
+
+    if fix_id == "failed_units":
+        out, _, _ = run(["systemctl", "--failed", "--no-legend", "--plain"], timeout=10)
+        units = [l.split()[0] for l in out.splitlines() if l.split()]
+        run(["systemctl", "reset-failed"], timeout=15)
+        act("reset-failed", True)
+        for u in units[:20]:
+            o, e, rc = run(["systemctl", "restart", u], timeout=40)
+            act("重启 %s" % u, rc == 0, (e or o).strip()[:200])
+    elif fix_id == "disk_cleanup":
+        o, e, rc = run(["apt-get", "clean"], timeout=60)
+        act("apt-get clean", rc == 0, (e or o).strip()[:120])
+        o, e, rc = run(["journalctl", "--vacuum-size=200M"], timeout=60)
+        act("journalctl --vacuum-size=200M", rc == 0, (e or o).strip().splitlines()[-1] if (e or o).strip() else "")
+        caches = ["/root/.cache/pip", "/root/.npm/_cacache"]
+        try:
+            for home in sorted(os.listdir("/home")):
+                hp = os.path.join("/home", home)
+                if os.path.isdir(hp):
+                    caches += [os.path.join(hp, ".cache/pip"), os.path.join(hp, ".npm/_cacache")]
+        except OSError:
+            pass
+        for cache in caches:
+            if os.path.isdir(cache):
+                try:
+                    shutil.rmtree(cache)
+                    act("清理 %s" % cache, True)
+                except OSError as ex:
+                    act("清理 %s" % cache, False, str(ex))
+    elif fix_id == "apt_lock":
+        p_out, _, _ = run(["pgrep", "-x", "apt|apt-get|dpkg|unattended-upgr|aptitude"], timeout=6)
+        if p_out.strip():
+            return {"ok": False, "error": "apt/dpkg 正在运行，不能清理锁", "actions": actions}
+        for p in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock", "/var/lib/apt/lists/lock", "/var/cache/apt/archives/lock"):
+            try:
+                if os.path.exists(p):
+                    os.remove(p)
+                    act("删除锁文件 %s" % p, True)
+            except OSError as ex:
+                act("删除锁文件 %s" % p, False, str(ex))
+        run(["dpkg", "--configure", "-a"], timeout=120)
+    elif fix_id == "time_sync":
+        run(["timedatectl", "set-ntp", "true"], timeout=15)
+        o, e, rc = run(["systemctl", "restart", "systemd-timesyncd"], timeout=20)
+        act("重启 systemd-timesyncd", rc == 0, (e or o).strip()[:200])
+    elif fix_id == "docker_unhealthy":
+        o, _, rc = run(["docker", "ps", "--filter", "health=unhealthy", "--format", "{{.Names}}"], timeout=12)
+        names = [x.strip() for x in o.splitlines() if x.strip()]
+        for n in names[:10]:
+            o2, e2, rc2 = run(["docker", "restart", n], timeout=60)
+            act("docker restart %s" % n, rc2 == 0, (e2 or o2).strip()[:200])
+    elif fix_id == "memory_caches":
+        try:
+            with open("/proc/sys/vm/drop_caches", "w") as f:
+                f.write("3\n")
+            act("释放页缓存 (drop_caches=3)", True)
+        except OSError as ex:
+            act("释放页缓存", False, str(ex))
+    elif fix_id == "nginx_start":
+        o, e, rc = run(["systemctl", "start", "nginx"], timeout=30)
+        act("启动 nginx", rc == 0, (e or o).strip()[:200])
+    else:
+        return {"ok": False, "error": "不支持自动修复的项目：%s" % fix_id}
+
+    ok = all(a["ok"] for a in actions) if actions else True
+    return {"ok": ok, "id": fix_id, "actions": actions,
+            "message": "已执行 %d 项修复" % len(actions) if ok else "部分修复失败"}
+
+
+def diagnose_fix_all():
+    res = diagnose_run()
+    done = []
+    for it in res.get("items", []):
+        if it.get("fixable") and it.get("status") in ("error", "warn") and it.get("id") in SAFE_FIX_IDS:
+            r = diagnose_fix(it["id"])
+            done.append({"id": it["id"], "ok": r.get("ok"), "message": r.get("message") or r.get("error") or "", "actions": r.get("actions", [])})
+    return {"ok": True, "results": done, "message": "已处理 %d 项" % len(done) if done else "没有需要修复的项目"}
+
+
+def set_auto_fix(enabled):
+    st = _read_json(DIAG_STATE_PATH, {})
+    st["auto_fix"] = bool(enabled)
+    st["updated_at"] = _now()
+    _write_json(DIAG_STATE_PATH, st)
+    return {"ok": True, "auto_fix": bool(enabled), "message": "自动纠错已" + ("开启（每 5 分钟检查一次）" if enabled else "关闭")}
+
+
+def _auto_fix_tick():
+    st = _read_json(DIAG_STATE_PATH, {})
+    if not st.get("auto_fix"):
+        return
+    actions = []
+    try:
+        res = diagnose_run()
+        for it in res.get("items", []):
+            if it.get("fixable") and it.get("status") in ("error", "warn") and it.get("id") in SAFE_FIX_IDS:
+                r = diagnose_fix(it["id"])
+                actions.append({"id": it["id"], "ok": r.get("ok"), "message": r.get("message") or r.get("error") or ""})
+    except Exception as e:  # noqa: BLE001
+        actions.append({"id": "error", "ok": False, "message": repr(e)})
+    st = _read_json(DIAG_STATE_PATH, {})
+    st["last_run"] = _now()
+    st["last_actions"] = actions[-20:]
+    _write_json(DIAG_STATE_PATH, st)
+
+
+def background_loop():
+    """启动时恢复海外拦截状态，并定期刷新列表 / 执行自动纠错。"""
+    last_geo_check = 0.0
+    last_diag = 0.0
+    while True:
+        now = time.time()
+        try:
+            if now - last_geo_check >= 600:
+                last_geo_check = now
+                st = _read_json(GEO_STATE_PATH, {})
+                if st.get("enabled"):
+                    if not _geo_applied():
+                        _geo_apply(True)
+                    else:
+                        data, err = _fetch_cn_list(force=False)
+                        if data and time.time() - float(data.get("updated_at") or 0) >= GEO_LIST_MAX_AGE:
+                            _geo_apply(True, force_list=True)
+            if now - last_diag >= 300:
+                last_diag = now
+                st = _read_json(DIAG_STATE_PATH, {})
+                if st.get("auto_fix"):
+                    _auto_fix_tick()
+        except Exception as e:  # noqa: BLE001
+            print("ops background error:", repr(e), flush=True)
+        time.sleep(30)
+
+
+# ---------------------------------------------------------------- 路由
+
+# ---------------------------------------------------------------- 数据库备份
+
+BACKUP_BASE = str(_CFG.get("backup_base") or "/var/backups/ayane-db")
+BACKUP_SCRIPT = str(_CFG.get("backup_script") or "/usr/local/sbin/ayane-db-backup.py")
+BACKUP_LOG = str(_CFG.get("backup_log") or "/var/log/ayane-db-backup.log")
+
+
+def _bk_pid_alive(pid):
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    return pid > 0 and os.path.exists("/proc/%d" % pid)
+
+
+def backup_status():
+    res = {"ok": True, "base": BACKUP_BASE, "running": False, "run": None, "latest": None,
+           "history": [], "files": [], "disk": {}, "keep_daily": 7, "keep_weekly": 4,
+           "script_exists": os.path.exists(BACKUP_SCRIPT)}
+    try:
+        with open(os.path.join(BACKUP_BASE, "running.json"), "r", encoding="utf-8") as f:
+            r = json.load(f)
+        if _bk_pid_alive(r.get("pid")):
+            res["running"] = True
+            res["run"] = r
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        with open(os.path.join(BACKUP_BASE, "latest.json"), "r", encoding="utf-8") as f:
+            res["latest"] = json.load(f)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        rdir = os.path.join(BACKUP_BASE, "runs")
+        names = sorted((x for x in os.listdir(rdir) if x.endswith(".json")), reverse=True)[:12]
+        for fn in names:
+            try:
+                with open(os.path.join(rdir, fn), "r", encoding="utf-8") as f:
+                    m = json.load(f)
+                res["history"].append({"ts": m.get("ts"), "ok": m.get("ok"), "total": m.get("total"),
+                                       "succeeded": m.get("succeeded"), "duration": m.get("duration"),
+                                       "total_size": m.get("total_size")})
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+    files = []
+    for sub in ("mysql", "redis", "postgres", "nats", "sqlite"):
+        dp = os.path.join(BACKUP_BASE, sub)
+        try:
+            for fn in os.listdir(dp):
+                if fn.endswith(".part") or fn.endswith(".tmp"):
+                    continue
+                fp = os.path.join(dp, fn)
+                try:
+                    st = os.stat(fp)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                files.append({"rel": sub + "/" + fn, "size": st.st_size, "mtime": st.st_mtime,
+                              "mtime_text": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime))})
+        except OSError:
+            continue
+    files.sort(key=lambda x: x["mtime"], reverse=True)
+    res["file_count"] = len(files)
+    res["files"] = files[:60]
+    try:
+        du = shutil.disk_usage(BACKUP_BASE if os.path.exists(BACKUP_BASE) else "/")
+        res["disk"] = {"total": du.total, "used": du.used, "free": du.free}
+    except OSError:
+        pass
+    return res
+
+
+def backup_run(payload=None):
+    payload = payload or {}
+    if not os.path.exists(BACKUP_SCRIPT):
+        return {"ok": False, "error": "备份脚本不存在：" + BACKUP_SCRIPT}
+    runp = os.path.join(BACKUP_BASE, "running.json")
+    try:
+        with open(runp, "r", encoding="utf-8") as f:
+            r = json.load(f)
+        if _bk_pid_alive(r.get("pid")):
+            return {"ok": True, "running": True, "message": "已有备份任务在进行中"}
+    except Exception:  # noqa: BLE001
+        pass
+    only = str(payload.get("only") or "").strip()
+    cmd = ["python3", BACKUP_SCRIPT, "--quiet"]
+    if only and re.match(r"^[a-z0-9_,]+$", only):
+        cmd.append("--only=" + only)
+    try:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "启动失败：%s" % str(e)[:160]}
+    for _ in range(25):
+        if os.path.exists(runp):
+            break
+        time.sleep(0.1)
+    return {"ok": True, "running": True, "message": "已开始备份（约 1~2 分钟）"}
+
+
+def backup_log(lines_arg="80"):
+    try:
+        lines = int(lines_arg or 80)
+    except (TypeError, ValueError):
+        lines = 80
+    lines = max(10, min(400, lines))
+    try:
+        p = subprocess.run(["tail", "-n", str(lines), BACKUP_LOG], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, text=True, timeout=10)
+        out = p.stdout or ""
+    except Exception:  # noqa: BLE001
+        out = ""
+    return {"ok": True, "log": out}
+
+
+def handle_get(path, query):
+    if path == "/api/geo/status":
+        return geo_status()
+    if path == "/api/files/list":
+        return files_list(_q(query, "path", "/"))
+    if path == "/api/files/read":
+        return files_read(_q(query, "path", ""))
+    if path == "/api/files/search":
+        return files_search(_q(query, "path", "/"), _q(query, "q", ""))
+    if path == "/api/files/fetch/progress":
+        return files_fetch_progress()
+    if path == "/api/files/fetch/tasks":
+        return files_fetch_tasks()
+    if path == "/api/users/list":
+        return users_list()
+    if path == "/api/ssh/info":
+        return ssh_info()
+    if path == "/api/services":
+        return services_list()
+    if path == "/api/service/logs":
+        try:
+            lines = int(_q(query, "lines", "120") or 120)
+        except ValueError:
+            lines = 120
+        return service_logs(_q(query, "name", ""), lines)
+    if path == "/api/logs":
+        try:
+            lines = int(_q(query, "lines", "200") or 200)
+        except ValueError:
+            lines = 200
+        return logs_get(_q(query, "unit", ""), lines, _q(query, "q", ""))
+    if path == "/api/updates":
+        return updates_list()
+    if path == "/api/updates/progress":
+        return updates_progress()
+    if path == "/api/system":
+        return system_info()
+    if path == "/api/diagnose":
+        return diagnose_run()
+    if path == "/api/backup/status":
+        return backup_status()
+    if path == "/api/backup/log":
+        return backup_log(_q(query, "lines", "80"))
+    return None
+
+
+def handle_post(path, payload):
+    if path == "/api/geo/toggle":
+        return _geo_apply(bool(payload.get("enable")))
+    if path == "/api/geo/refresh":
+        return geo_refresh()
+    if path == "/api/geo/whitelist":
+        return geo_whitelist_save(payload.get("whitelist"))
+    if path == "/api/files/save":
+        return files_save(payload.get("path"), payload.get("content", ""))
+    if path == "/api/files/mkdir":
+        return files_mkdir(payload.get("path"))
+    if path == "/api/files/newfile":
+        return files_newfile(payload.get("path"))
+    if path == "/api/files/delete":
+        return files_delete(payload.get("path"))
+    if path == "/api/files/rename":
+        return files_rename(payload.get("path"), payload.get("new_path"))
+    if path == "/api/files/upload":
+        return files_upload(payload.get("path"), payload.get("name"), payload.get("content_base64"))
+    if path == "/api/files/upload/init":
+        return files_upload_init(payload.get("dir"), payload.get("name"), payload.get("size"))
+    if path == "/api/files/upload/cancel":
+        return files_upload_cancel(payload.get("id"))
+    if path == "/api/files/fetch":
+        return files_fetch_start(payload.get("path"), payload.get("url"), payload.get("name"))
+    if path == "/api/files/fetch/cancel":
+        return files_fetch_cancel(payload.get("id"))
+    if path == "/api/users/add":
+        return users_add(payload.get("username"), payload.get("password"), bool(payload.get("sudo")), payload.get("shell") or "/bin/bash")
+    if path == "/api/users/delete":
+        return users_delete(payload.get("username"), bool(payload.get("remove_home")))
+    if path == "/api/users/passwd":
+        return users_passwd(payload.get("username"), payload.get("password"))
+    if path == "/api/users/lock":
+        return users_lock(payload.get("username"), bool(payload.get("lock", True)))
+    if path == "/api/service/action":
+        return service_action(payload.get("name"), payload.get("action"))
+    if path == "/api/updates/refresh":
+        return updates_refresh()
+    if path == "/api/updates/upgrade":
+        return updates_upgrade()
+    if path == "/api/memory/release":
+        return memory_release()
+    if path == "/api/diagnose/fix":
+        fid = str(payload.get("id") or "")
+        if fid == "all":
+            return diagnose_fix_all()
+        return diagnose_fix(fid)
+    if path == "/api/diagnose/autofix":
+        return set_auto_fix(bool(payload.get("enabled")))
+    if path == "/api/backup/run":
+        return backup_run(payload)
+    return None

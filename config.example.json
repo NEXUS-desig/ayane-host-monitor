@@ -1,0 +1,15 @@
+{
+  "host": "0.0.0.0",
+  "port": 8099,
+  "username": "admin",
+  "password": "change-me",
+  "interval": 2,
+  "history_size": 300,
+  "disk_mounts": ["/data"],
+  "watch_units": ["docker", "ssh", "nginx", "cron"],
+  "user_units": {},
+  "protected_users": [],
+  "backup_base": "/var/backups/ayane-db",
+  "backup_script": "/usr/local/sbin/ayane-db-backup.py",
+  "backup_log": "/var/log/ayane-db-backup.log"
+}

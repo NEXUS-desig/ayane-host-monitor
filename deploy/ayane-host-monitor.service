@@ -1,0 +1,16 @@
+[Unit]
+Description=Ayane Host Monitor (宿主机资源监控面板)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 按实际部署路径修改（需要读取 /proc、/sys、systemd、nftables 等，通常以 root 运行）
+WorkingDirectory=/opt/ayane-host-monitor
+ExecStart=/usr/bin/python3 /opt/ayane-host-monitor/monitor.py
+Restart=always
+RestartSec=2
+# 面板本身以 root 身份执行文件管理 / 服务 / 更新等操作，仅建议部署在内网或 VPN 后
+
+[Install]
+WantedBy=multi-user.target
