@@ -7,6 +7,7 @@ import json
 import os
 import pwd
 import re
+import secrets
 import shutil
 import signal
 import stat
@@ -2594,20 +2595,83 @@ def backup_log(lines_arg="80"):
     return {"ok": True, "log": out}
 
 
-# ---------------------------------------------------------------- FRP 客户端 (frpc)
+# ---------------------------------------------------------------- FRP 客户端 (frpc) — 多节点 / 多格式
 
 FRP_DEFAULT_BIN = "/usr/local/bin/frpc"
 FRP_DEFAULT_CONFIG = "/etc/ayane-frpc/frpc.toml"
 FRP_DEFAULT_LOG = "/var/log/ayane-frpc.log"
-FRP_STATE_PATH = os.path.join(STATE_DIR, "frpc.json")
+FRP_NODES_PATH = os.path.join(STATE_DIR, "frp_nodes.json")
 FRP_CONFIG_MAX = 256 * 1024
 FRP_LOG_LINES_MAX = 400
+FRP_FORMATS = ("toml", "ini", "json", "yaml")
+FRP_EXT = {"toml": "toml", "ini": "ini", "json": "json", "yaml": "yaml"}
 _frp_ver_cache = {}
-_frp_proc = None
+_frp_procs = {}
 
 
-def _frp_paths():
-    """frpc 二进制 / 配置文件 / 日志路径：来自 config.json 的 frpc_bin、frpc_config、frpc_log。"""
+def _frp_templates():
+    return {
+        "toml": """# frpc 配置文件（TOML）
+# 把本机 8099（宿主机资源监控）映射到 FRPS 的 18099 端口
+
+serverAddr = "frps.example.com"
+serverPort = 7000
+auth.token = "change-me"
+
+[[proxies]]
+name = "host-monitor"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8099
+remotePort = 18099
+""",
+        "ini": """# frpc 配置文件（旧版 INI 格式）
+[common]
+server_addr = frps.example.com
+server_port = 7000
+token = change-me
+
+[host-monitor]
+type = tcp
+local_ip = 127.0.0.1
+local_port = 8099
+remote_port = 18099
+""",
+        "json": """{
+  "serverAddr": "frps.example.com",
+  "serverPort": 7000,
+  "auth": {
+    "token": "change-me"
+  },
+  "proxies": [
+    {
+      "name": "host-monitor",
+      "type": "tcp",
+      "localIP": "127.0.0.1",
+      "localPort": 8099,
+      "remotePort": 18099
+    }
+  ]
+}
+""",
+        "yaml": """# frpc 配置文件（YAML）
+serverAddr: frps.example.com
+serverPort: 7000
+auth:
+  token: change-me
+
+proxies:
+  - name: host-monitor
+    type: tcp
+    localIP: 127.0.0.1
+    localPort: 8099
+    remotePort: 18099
+""",
+    }
+
+
+def _frp_cfg_paths():
+    """frpc 二进制（全局）与默认节点配置文件 / 日志路径，来自 config.json 的 frpc_bin、frpc_config、frpc_log。"""
     def pick(key, default):
         v = _CFG.get(key)
         return v.strip() if isinstance(v, str) and v.strip() else default
@@ -2615,24 +2679,65 @@ def _frp_paths():
             pick("frpc_log", FRP_DEFAULT_LOG))
 
 
-def _frp_state():
-    d = _read_json(FRP_STATE_PATH, {})
-    return d if isinstance(d, dict) else {}
+def _frp_valid_nid(nid):
+    return isinstance(nid, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", nid) is not None
 
 
-def _clear_frp_state():
+def _frp_nodes_load():
+    """节点注册表（state/frp_nodes.json）；首次使用时把 config.json 里的单节点配置迁移为默认节点。"""
+    raw = _read_json(FRP_NODES_PATH, None)
+    nodes = []
+    if isinstance(raw, dict) and isinstance(raw.get("nodes"), list):
+        for n in raw["nodes"]:
+            if not isinstance(n, dict):
+                continue
+            nid = str(n.get("id") or "")
+            fmt = str(n.get("format") or "toml").lower()
+            cfg = str(n.get("config") or "")
+            log = str(n.get("log") or "")
+            if not _frp_valid_nid(nid) or fmt not in FRP_FORMATS or not cfg:
+                continue
+            nodes.append({"id": nid, "name": str(n.get("name") or nid)[:40], "format": fmt,
+                          "config": cfg, "log": log or (cfg + ".log"), "created_at": str(n.get("created_at") or "")})
+    if not nodes:
+        _, cfgp, logp = _frp_cfg_paths()
+        nodes = [{"id": "default", "name": "默认节点", "format": "toml", "config": cfgp, "log": logp,
+                  "created_at": _now()}]
+        _frp_nodes_save(nodes)
+    return nodes
+
+
+def _frp_nodes_save(nodes):
+    _write_json(FRP_NODES_PATH, {"nodes": nodes})
+
+
+def _frp_node(node_id=None):
+    nodes = _frp_nodes_load()
+    nid = str(node_id or "").strip()
+    if not nid:
+        return nodes[0]
+    for n in nodes:
+        if n["id"] == nid:
+            return n
+    return None
+
+
+def _frp_state_path(nid):
+    return os.path.join(STATE_DIR, "frpc-%s.json" % nid)
+
+
+def _frp_clear_state(nid):
     try:
-        os.remove(FRP_STATE_PATH)
+        os.remove(_frp_state_path(nid))
     except OSError:
         pass
 
 
-def _frp_reap():
+def _frp_reap(nid):
     """回收本进程启动的 frpc 子进程，避免退出后留下僵尸进程。"""
-    global _frp_proc
-    p = _frp_proc
+    p = _frp_procs.get(nid)
     if p is not None and p.poll() is not None:
-        _frp_proc = None
+        _frp_procs.pop(nid, None)
 
 
 def _proc_alive(pid):
@@ -2653,18 +2758,20 @@ def _proc_alive(pid):
     return True
 
 
-def _frp_pid():
-    """返回仍在运行且确实是 frpc 的 PID；状态文件过期或 PID 被复用时自动清理。"""
-    st = _frp_state()
+def _frp_pid(node):
+    """返回该节点仍在运行且确实是 frpc 的 PID；状态文件过期或 PID 被复用时自动清理。"""
+    st = _read_json(_frp_state_path(node["id"]), {})
+    if not isinstance(st, dict):
+        return None
     try:
         pid = int(st.get("pid") or 0)
     except (TypeError, ValueError):
         pid = 0
     if not pid:
         return None
-    binp, cfgp, _ = _frp_paths()
+    binp, _, _ = _frp_cfg_paths()
     if not _proc_alive(pid):
-        _clear_frp_state()
+        _frp_clear_state(node["id"])
         return None
     try:
         with open("/proc/%d/cmdline" % pid, "rb") as f:
@@ -2672,10 +2779,10 @@ def _frp_pid():
     except OSError:
         cmdline = ""
     if cmdline and "frpc" not in cmdline and binp not in cmdline:
-        _clear_frp_state()
+        _frp_clear_state(node["id"])
         return None
-    if cmdline and cfgp and cfgp not in cmdline:
-        _clear_frp_state()
+    if cmdline and node["config"] and node["config"] not in cmdline:
+        _frp_clear_state(node["id"])
         return None
     return pid
 
@@ -2715,16 +2822,21 @@ def _frp_version(binp):
     return text
 
 
-def frp_status():
-    _frp_reap()
-    binp, cfgp, logp = _frp_paths()
-    pid = _frp_pid()
-    st = _frp_state() if pid else {}
+def frp_status(node_id=None):
+    node = _frp_node(node_id)
+    if not node:
+        return {"ok": False, "error": "节点不存在"}
+    nid = node["id"]
+    _frp_reap(nid)
+    binp, _, _ = _frp_cfg_paths()
+    pid = _frp_pid(node)
+    st = _read_json(_frp_state_path(nid), {}) if pid else {}
     try:
-        started_ts = float(st.get("started_ts") or 0)
+        started_ts = float((st or {}).get("started_ts") or 0)
     except (TypeError, ValueError):
         started_ts = 0
     uptime = int(time.time() - started_ts) if pid and started_ts else 0
+    cfgp = node["config"]
     try:
         cst = os.stat(cfgp)
         cfg_info = {"path": cfgp, "exists": True, "size": cst.st_size,
@@ -2735,32 +2847,54 @@ def frp_status():
     bin_exec = bin_exists and os.access(binp, os.X_OK)
     return {
         "ok": True,
+        "id": nid,
+        "name": node["name"],
+        "format": node["format"],
         "running": bool(pid),
         "pid": pid or 0,
-        "started_at": (st.get("started_at") or "") if pid else "",
+        "started_at": ((st or {}).get("started_at") or "") if pid else "",
         "uptime_seconds": uptime,
         "binary": {"path": binp, "exists": bin_exists, "executable": bin_exec,
                    "version": _frp_version(binp) if bin_exec else ""},
         "config": cfg_info,
-        "log_path": logp,
+        "log_path": node["log"],
+        "created_at": node.get("created_at") or "",
     }
 
 
-def frp_log(lines=120):
-    _, _, logp = _frp_paths()
+def frp_nodes_status():
+    nodes = _frp_nodes_load()
+    items = []
+    for n in nodes:
+        s = frp_status(n["id"])
+        if s.get("ok"):
+            items.append(s)
+    return {"ok": True, "nodes": items, "total": len(items),
+            "running": sum(1 for x in items if x.get("running"))}
+
+
+def frp_log(node_id=None, lines=120):
+    node = _frp_node(node_id)
+    if not node:
+        return {"ok": False, "error": "节点不存在"}
     try:
         lines = int(lines)
     except (TypeError, ValueError):
         lines = 120
     lines = max(10, min(FRP_LOG_LINES_MAX, lines))
+    logp = node["log"]
     if not os.path.isfile(logp):
-        return {"ok": True, "logs": "", "path": logp}
-    return {"ok": True, "logs": _tail_text(logp, lines=lines), "path": logp}
+        return {"ok": True, "id": node["id"], "logs": "", "path": logp}
+    return {"ok": True, "id": node["id"], "logs": _tail_text(logp, lines=lines), "path": logp}
 
 
-def frp_config_get():
-    _, cfgp, _ = _frp_paths()
-    info = {"ok": True, "path": cfgp, "exists": False, "content": "", "size": 0, "mtime": ""}
+def frp_config_get(node_id=None):
+    node = _frp_node(node_id)
+    if not node:
+        return {"ok": False, "error": "节点不存在"}
+    cfgp = node["config"]
+    info = {"ok": True, "id": node["id"], "name": node["name"], "format": node["format"],
+            "path": cfgp, "exists": False, "content": "", "size": 0, "mtime": ""}
     try:
         st = os.stat(cfgp)
     except OSError:
@@ -2777,8 +2911,14 @@ def frp_config_get():
     return info
 
 
-def frp_config_save(content):
-    binp, cfgp, _ = _frp_paths()
+def frp_config_save(content, node_id=None):
+    node = _frp_node(node_id)
+    if not node:
+        return {"ok": False, "error": "节点不存在"}
+    nid = node["id"]
+    fmt = node["format"]
+    cfgp = node["config"]
+    binp, _, _ = _frp_cfg_paths()
     if not isinstance(content, str):
         return {"ok": False, "error": "配置内容格式错误"}
     if not content.strip():
@@ -2791,7 +2931,8 @@ def frp_config_save(content):
         os.makedirs(parent, exist_ok=True)
     except OSError as e:
         return {"ok": False, "error": "创建配置目录失败：%s" % e}
-    tmp = cfgp + ".tmp-%d" % os.getpid()
+    ext = FRP_EXT.get(fmt, "toml")
+    tmp = os.path.join(parent, ".%s.verify-%d.%s" % (os.path.basename(cfgp), os.getpid(), ext))
     try:
         with open(tmp, "wb") as f:
             f.write(data)
@@ -2824,17 +2965,22 @@ def frp_config_save(content):
         except OSError:
             pass
         return {"ok": False, "error": "保存配置文件失败：%s" % e}
-    restart_hint = "配置已保存，重启 frpc 后生效" if _frp_pid() else "配置已保存"
-    return {"ok": True, "message": restart_hint, "path": cfgp, "size": len(data), "verified": bool(verified)}
+    restart_hint = "配置已保存，重启 frpc 后生效" if _frp_pid(node) else "配置已保存"
+    return {"ok": True, "message": restart_hint, "id": nid, "path": cfgp, "size": len(data), "verified": bool(verified)}
 
 
-def frp_start():
-    global _frp_proc
-    _frp_reap()
-    binp, cfgp, logp = _frp_paths()
-    pid = _frp_pid()
+def frp_start(node_id=None):
+    node = _frp_node(node_id)
+    if not node:
+        return {"ok": False, "error": "节点不存在"}
+    nid = node["id"]
+    _frp_reap(nid)
+    binp, _, _ = _frp_cfg_paths()
+    cfgp = node["config"]
+    logp = node["log"]
+    pid = _frp_pid(node)
     if pid:
-        res = frp_status()
+        res = frp_status(nid)
         res["message"] = "frpc 已在运行（PID %d）" % pid
         return res
     if not os.path.isfile(binp):
@@ -2853,7 +2999,7 @@ def frp_start():
     except OSError as e:
         return {"ok": False, "error": "无法打开日志文件 %s：%s" % (logp, e)}
     try:
-        logfh.write(("\n[%s] ---- 启动 frpc：%s -c %s ----\n" % (_now(), binp, cfgp)).encode("utf-8"))
+        logfh.write(("\n[%s] ---- 启动 frpc（%s）：%s -c %s ----\n" % (_now(), node["name"], binp, cfgp)).encode("utf-8"))
         logfh.flush()
         proc = subprocess.Popen(
             [binp, "-c", cfgp], stdin=subprocess.DEVNULL, stdout=logfh, stderr=subprocess.STDOUT,
@@ -2866,24 +3012,29 @@ def frp_start():
             logfh.close()
         except OSError:
             pass
-    _frp_proc = proc
-    _write_json(FRP_STATE_PATH, {"pid": proc.pid, "started_at": _now(), "started_ts": time.time(),
-                                 "binary": binp, "config": cfgp})
+    _frp_procs[nid] = proc
+    _write_json(_frp_state_path(nid), {"pid": proc.pid, "started_at": _now(), "started_ts": time.time(),
+                                       "binary": binp, "config": cfgp, "name": node["name"]})
     time.sleep(0.6)
     if proc.poll() is not None:
-        _clear_frp_state()
+        _frp_clear_state(nid)
+        _frp_procs.pop(nid, None)
         tail = _tail_text(logp, max_bytes=8192, lines=12)
         return {"ok": False, "error": "frpc 启动后立即退出（退出码 %s）\n%s" % (proc.returncode, tail)}
-    res = frp_status()
+    res = frp_status(nid)
     res["message"] = "frpc 已启动（PID %d）" % proc.pid
     return res
 
 
-def frp_stop():
-    pid = _frp_pid()
+def frp_stop(node_id=None):
+    node = _frp_node(node_id)
+    if not node:
+        return {"ok": False, "error": "节点不存在"}
+    nid = node["id"]
+    pid = _frp_pid(node)
     if not pid:
-        _clear_frp_state()
-        res = frp_status()
+        _frp_clear_state(nid)
+        res = frp_status(nid)
         res["message"] = "frpc 未在运行"
         return res
     try:
@@ -2903,35 +3054,93 @@ def frp_stop():
         time.sleep(0.3)
     deadline = time.time() + 2
     while time.time() < deadline:
-        _frp_reap()
-        if _frp_proc is None:
+        _frp_reap(nid)
+        if nid not in _frp_procs:
             break
         time.sleep(0.1)
-    _clear_frp_state()
-    res = frp_status()
+    _frp_clear_state(nid)
+    res = frp_status(nid)
     res["message"] = "frpc 已停止"
     return res
 
 
-def frp_action(action):
+def frp_action(action, node_id=None):
     action = str(action or "").strip().lower()
+    if not _frp_node(node_id):
+        return {"ok": False, "error": "节点不存在"}
     if action == "start":
-        return frp_start()
+        return frp_start(node_id)
     if action == "stop":
-        return frp_stop()
+        return frp_stop(node_id)
     if action == "restart":
-        frp_stop()
-        return frp_start()
+        frp_stop(node_id)
+        return frp_start(node_id)
     return {"ok": False, "error": "不支持的操作：%s" % action}
 
 
+def frp_node_create(name, fmt="toml"):
+    name = str(name or "").strip()
+    fmt = str(fmt or "toml").strip().lower()
+    if fmt not in FRP_FORMATS:
+        return {"ok": False, "error": "不支持的配置格式（可选：toml / ini / json / yaml）"}
+    if not name or len(name) > 40:
+        return {"ok": False, "error": "节点名称长度需在 1~40 个字符之间"}
+    nodes = _frp_nodes_load()
+    if any(n["name"] == name for n in nodes):
+        return {"ok": False, "error": "节点名称已存在"}
+    nid = "n" + secrets.token_hex(3)
+    while any(n["id"] == nid for n in nodes):
+        nid = "n" + secrets.token_hex(3)
+    _, cfgp, logp = _frp_cfg_paths()
+    cfg_dir = os.path.dirname(cfgp) or "/etc/ayane-frpc"
+    log_dir = os.path.dirname(logp) or "/var/log"
+    ext = FRP_EXT[fmt]
+    path = os.path.join(cfg_dir, "nodes", "%s.%s" % (nid, ext))
+    log_path = os.path.join(log_dir, "ayane-frpc-%s.log" % nid)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        data = _frp_templates()[fmt].replace("\r\n", "\n").encode("utf-8")
+        with open(path, "wb") as f:
+            f.write(data)
+        os.chmod(path, 0o600)
+    except OSError as e:
+        return {"ok": False, "error": "创建节点配置文件失败：%s" % e}
+    node = {"id": nid, "name": name, "format": fmt, "config": path, "log": log_path, "created_at": _now()}
+    nodes.append(node)
+    _frp_nodes_save(nodes)
+    res = frp_status(nid)
+    res["message"] = "节点「%s」已创建" % name
+    return res
+
+
+def frp_node_delete(node_id):
+    node = _frp_node(node_id)
+    if not node:
+        return {"ok": False, "error": "节点不存在"}
+    if node["id"] == "default":
+        return {"ok": False, "error": "默认节点不能删除"}
+    frp_stop(node["id"])
+    nodes = [n for n in _frp_nodes_load() if n["id"] != node["id"]]
+    _frp_nodes_save(nodes)
+    for p in (node["config"], node["config"] + ".bak", node["log"]):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    _frp_clear_state(node["id"])
+    _frp_procs.pop(node["id"], None)
+    return {"ok": True, "id": node["id"], "message": "节点「%s」已删除" % node["name"]}
+
+
 def handle_get(path, query):
+    if path == "/api/frp/nodes":
+        return frp_nodes_status()
     if path == "/api/frp/status":
-        return frp_status()
+        return frp_status(_q(query, "id", ""))
     if path == "/api/frp/config":
-        return frp_config_get()
+        return frp_config_get(_q(query, "id", ""))
     if path == "/api/frp/log":
-        return frp_log(_q(query, "lines", "120"))
+        return frp_log(_q(query, "id", ""), _q(query, "lines", "120"))
     if path == "/api/geo/status":
         return geo_status()
     if path == "/api/files/list":
@@ -2978,10 +3187,14 @@ def handle_get(path, query):
 
 
 def handle_post(path, payload):
+    if path == "/api/frp/nodes/create":
+        return frp_node_create(payload.get("name"), payload.get("format") or "toml")
+    if path == "/api/frp/nodes/delete":
+        return frp_node_delete(payload.get("id"))
     if path == "/api/frp/action":
-        return frp_action(payload.get("action"))
+        return frp_action(payload.get("action"), payload.get("id"))
     if path == "/api/frp/config":
-        return frp_config_save(payload.get("content"))
+        return frp_config_save(payload.get("content"), payload.get("id"))
     if path == "/api/geo/toggle":
         return _geo_apply(bool(payload.get("enable")))
     if path == "/api/geo/refresh":

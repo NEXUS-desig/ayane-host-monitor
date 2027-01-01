@@ -1287,8 +1287,17 @@
   });
   bind("bkRefresh", "click", () => bkLoad());
 
-  /* ---------------- FRP 穿透（frpc） ---------------- */
+  /* ---------------- FRP 穿透（frpc）多节点 / 多格式 ---------------- */
   let frpTimer = null;
+  let frpNodes = [];
+  let frpSel = "";
+  const FRP_PH = {
+    toml: 'serverAddr = "frps.example.com"\nserverPort = 7000\nauth.token = "change-your-token"\n\n[[proxies]]\nname = "web"\ntype = "tcp"\nlocalIP = "127.0.0.1"\nlocalPort = 8099\nremotePort = 18099',
+    ini: "[common]\nserver_addr = frps.example.com\nserver_port = 7000\ntoken = change-your-token\n\n[web]\ntype = tcp\nlocal_ip = 127.0.0.1\nlocal_port = 8099\nremote_port = 18099",
+    json: '{\n  "serverAddr": "frps.example.com",\n  "serverPort": 7000,\n  "auth": { "token": "change-your-token" },\n  "proxies": [\n    { "name": "web", "type": "tcp", "localIP": "127.0.0.1", "localPort": 8099, "remotePort": 18099 }\n  ]\n}',
+    yaml: "serverAddr: frps.example.com\nserverPort: 7000\nauth:\n  token: change-your-token\nproxies:\n  - name: web\n    type: tcp\n    localIP: 127.0.0.1\n    localPort: 8099\n    remotePort: 18099",
+  };
+  const FMT_LABEL = { toml: "TOML", ini: "INI", json: "JSON", yaml: "YAML" };
   function fmtUptime(sec) {
     const t = Math.max(0, Math.floor(Number(sec) || 0));
     const d = Math.floor(t / 86400), h = Math.floor((t % 86400) / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
@@ -1297,21 +1306,66 @@
     if (m > 0) return T("{m} 分 {s} 秒", { m: m, s: s });
     return T("{s} 秒", { s: s });
   }
-  loaders.frp = () => { frpLoad(); frpLoadLog(); frpLoadCfg(true); };
-  function frpRender(j) {
-    const run = !!j.running;
-    const b = j.binary || {}, c = j.config || {};
-    $("frpSub").innerHTML = run
-      ? '<span class="badge ok"><i></i>' + esc(T("运行中")) + "</span>"
-      : '<span class="badge"><i></i>' + esc(T("已停止")) + "</span>";
+  loaders.frp = () => { frpLoadNodes(false); };
+  function frpSelected() { return frpNodes.find((n) => n.id === frpSel) || frpNodes[0] || null; }
+  async function frpLoadNodes(keepCfg) {
+    const j = await api("/api/frp/nodes");
+    if (!j.ok) { toast(j.error || T("读取 FRP 状态失败"), false); return; }
+    const prev = frpSel;
+    frpNodes = j.nodes || [];
+    if (!frpNodes.some((n) => n.id === frpSel)) frpSel = frpNodes.length ? frpNodes[0].id : "";
+    frpRenderNodes();
+    frpRenderSelected();
+    if (!keepCfg || frpSel !== prev) { frpLoadCfg(true); frpLoadLog(); }
+    const anyRun = frpNodes.some((n) => n.running);
+    if (anyRun) {
+      if (!frpTimer) frpTimer = setInterval(() => {
+        if (activePane !== "frp") { clearInterval(frpTimer); frpTimer = null; return; }
+        frpLoadNodes(true);
+        const cur = frpSelected();
+        if (cur && cur.running) frpLoadLog();
+      }, 4000);
+    } else if (frpTimer) {
+      clearInterval(frpTimer);
+      frpTimer = null;
+    }
+  }
+  function frpRenderNodes() {
+    const runCount = frpNodes.filter((n) => n.running).length;
+    $("frpSub").textContent = T("共 {n} 个节点 · {r} 个运行中", { n: frpNodes.length, r: runCount });
+    $("frpNodes").innerHTML = frpNodes.map((n) => {
+      const cur = n.id === frpSel;
+      const acts = [];
+      acts.push('<button class="act" type="button" data-frpn="edit" data-id="' + esc(n.id) + '">' + esc(T("编辑")) + "</button>");
+      if (n.running) {
+        acts.push('<button class="act" type="button" data-frpn="restart" data-id="' + esc(n.id) + '">' + esc(T("重启")) + "</button>");
+        acts.push('<button class="act danger" type="button" data-frpn="stop" data-id="' + esc(n.id) + '">' + esc(T("停止")) + "</button>");
+      } else {
+        acts.push('<button class="act primary" type="button" data-frpn="start" data-id="' + esc(n.id) + '">' + esc(T("启动")) + "</button>");
+      }
+      if (n.id !== "default") acts.push('<button class="act danger" type="button" data-frpn="delete" data-id="' + esc(n.id) + '" data-name="' + esc(n.name) + '">' + esc(T("删除")) + "</button>");
+      return '<tr><td>' + (cur ? '<span class="badge warn">' + esc(T("当前")) + "</span> " : "") + "<b>" + esc(n.name) + '</b><div class="panel-hint no-i18n" style="margin-top:2px">' + esc((n.config && n.config.path) || "") +
+        '</div></td><td><span class="badge no-i18n">' + esc(FMT_LABEL[n.format] || n.format) + '</span></td><td><span class="badge ' + (n.running ? "ok" : "") + '"><i></i>' + esc(n.running ? T("运行中") : T("已停止")) +
+        (n.running ? " · PID " + esc(n.pid) : "") + '</span></td><td class="num"><span class="fm-actions">' + acts.join("") + "</span></td></tr>";
+    }).join("") || '<tr><td colspan="4"><div class="empty">' + esc(T("还没有节点")) + "</div></td></tr>";
+  }
+  function frpRenderSelected() {
+    const n = frpSelected();
+    if (!n) { $("frpInfo").innerHTML = ""; $("frpSelSub").textContent = "--"; return; }
+    const run = !!n.running;
+    const b = n.binary || {}, c = n.config || {};
+    $("frpSelH2").textContent = T("节点详情") + " · " + n.name;
+    $("frpSelSub").innerHTML = run ? '<span class="badge ok"><i></i>' + esc(T("运行中")) + "</span>" : '<span class="badge"><i></i>' + esc(T("已停止")) + "</span>";
     const rows = [
-      [T("运行状态"), run ? T("运行中（PID {pid}）", { pid: j.pid }) : T("已停止")],
-      [T("启动时间"), run && j.started_at ? j.started_at : "—"],
-      [T("已运行"), run ? fmtUptime(j.uptime_seconds) : "—"],
+      [T("节点名称"), n.name],
+      [T("配置格式"), FMT_LABEL[n.format] || n.format],
+      [T("运行状态"), run ? T("运行中（PID {pid}）", { pid: n.pid }) : T("已停止")],
+      [T("启动时间"), run && n.started_at ? n.started_at : "—"],
+      [T("已运行"), run ? fmtUptime(n.uptime_seconds) : "—"],
       [T("frpc 版本"), b.version || (b.exists ? "—" : T("未安装"))],
       [T("可执行文件"), (b.path || "—") + (b.executable ? "" : (b.exists ? T("（无执行权限）") : T("（不存在）")))],
       [T("配置文件"), (c.path || "—") + (c.exists ? " · " + fmtSize(c.size) : T("（不存在）"))],
-      [T("日志文件"), j.log_path || "—"],
+      [T("日志文件"), n.log_path || "—"],
     ];
     $("frpInfo").innerHTML = rows.map((r) => '<div class="kv"><span>' + esc(r[0]) + '</span><b class="no-i18n">' + esc(r[1]) + "</b></div>").join("");
     const bs = $("frpStart"), bp = $("frpStop"), br = $("frpRestart");
@@ -1319,63 +1373,97 @@
     if (bp) bp.disabled = !run;
     if (br) br.disabled = !run;
   }
-  async function frpLoad() {
-    const j = await api("/api/frp/status");
-    if (!j.ok) { toast(j.error || T("读取 FRP 状态失败"), false); return; }
-    frpRender(j);
-    if (j.running) {
-      if (!frpTimer) frpTimer = setInterval(() => {
-        if (activePane === "frp") { frpLoad(); frpLoadLog(); } else { clearInterval(frpTimer); frpTimer = null; }
-      }, 4000);
-    } else if (frpTimer) {
-      clearInterval(frpTimer);
-      frpTimer = null;
-    }
-  }
   async function frpLoadLog() {
-    const j = await api("/api/frp/log?lines=200");
+    const n = frpSelected();
+    if (!n) { $("frpLog").textContent = "--"; return; }
+    const j = await api("/api/frp/log?id=" + encodeURIComponent(n.id) + "&lines=200");
     $("frpLog").textContent = j.ok ? (j.logs || T("（暂无日志）")) : (j.error || T("读取日志失败"));
-    if (j.ok) $("frpLogSub").textContent = T("最近 {n} 行", { n: 200 });
+    if (j.ok) $("frpLogSub").textContent = n.name + " · " + T("最近 {n} 行", { n: 200 });
   }
   async function frpLoadCfg(keepHint) {
-    const j = await api("/api/frp/config");
+    const n = frpSelected();
+    if (!n) return;
+    const j = await api("/api/frp/config?id=" + encodeURIComponent(n.id));
     if (!j.ok) { toast(j.error || T("读取配置失败"), false); return; }
+    $("frpCfgH2").textContent = T("配置文件") + " · " + (j.name || n.name) + " · " + (FMT_LABEL[j.format || n.format] || j.format || n.format);
+    $("frpConfig").placeholder = FRP_PH[j.format || n.format] || "";
     $("frpConfig").value = j.exists ? (j.content || "") : "";
     $("frpCfgSub").textContent = j.exists
       ? (j.path + " · " + j.mtime + " · " + fmtSize(j.size))
       : (j.path + " " + T("（尚未创建）"));
     if (!keepHint) {
-      $("frpCfgHint").textContent = j.exists ? T("修改后点击「保存配置」") : T("填写 frpc.toml 后点击「保存配置」");
+      $("frpCfgHint").textContent = j.exists ? T("修改后点击「保存配置」") : T("填写配置后点击「保存配置」");
     }
   }
-  async function frpAct(act, btn) {
+  async function frpAct(act, btn, id) {
+    const nid = id || frpSel;
+    if (!nid) { toast(T("请先选择节点"), false); return; }
     if (act === "stop" && !(await uiConfirm(T("确定停止 frpc 吗？正在通过 FRP 转发的连接会断开。"), { okText: T("停止") }))) return;
     if (act === "restart" && !(await uiConfirm(T("确定重启 frpc 吗？"), { okText: T("重启") }))) return;
     busy(btn, true, act === "start" ? T("启动中…") : act === "stop" ? T("停止中…") : T("重启中…"));
-    const r = await post("/api/frp/action", { action: act });
+    const r = await post("/api/frp/action", { id: nid, action: act });
     busy(btn, false);
     toast(r.message || r.error || T(r.ok ? "操作成功" : "操作失败"), r.ok);
-    frpLoad();
+    frpSel = nid;
+    await frpLoadNodes(true);
     frpLoadLog();
     setTimeout(frpLoadLog, 800);
   }
-  bind("frpRefresh", "click", () => { frpLoad(); frpLoadLog(); });
+  document.addEventListener("click", async (ev) => {
+    const b = ev.target && ev.target.closest ? ev.target.closest("button[data-frpn]") : null;
+    if (!b) return;
+    const id = b.dataset.id, act = b.dataset.frpn;
+    if (act === "edit" || act === "select") {
+      if (frpSel !== id) {
+        frpSel = id;
+        frpRenderNodes();
+        frpRenderSelected();
+        frpLoadCfg(false);
+        frpLoadLog();
+      }
+      return;
+    }
+    if (act === "delete") {
+      const name = b.dataset.name || id;
+      if (!(await uiConfirm(T("确定删除节点「{name}」吗？会先停止该节点上的 frpc，并删除其配置文件与日志。", { name: name }), { okText: T("删除") }))) return;
+      busy(b, true, T("删除中…"));
+      const r = await post("/api/frp/nodes/delete", { id: id });
+      busy(b, false);
+      toast(r.message || r.error || T(r.ok ? "已删除" : "删除失败"), r.ok);
+      if (r.ok) { if (frpSel === id) frpSel = ""; await frpLoadNodes(false); }
+      return;
+    }
+    await frpAct(act, b, id);
+  });
+  bind("frpRefresh", "click", async () => { await frpLoadNodes(true); frpLoadCfg(true); frpLoadLog(); });
   bind("frpStart", "click", (e) => frpAct("start", e.currentTarget));
   bind("frpStop", "click", (e) => frpAct("stop", e.currentTarget));
   bind("frpRestart", "click", (e) => frpAct("restart", e.currentTarget));
+  bind("frpNewBtn", "click", async () => {
+    const nameEl = $("frpNewName"), fmtEl = $("frpNewFmt"), btn = $("frpNewBtn");
+    const name = (nameEl.value || "").trim();
+    if (!name) { toast(T("请输入节点名称"), false); return; }
+    busy(btn, true, T("创建中…"));
+    const r = await post("/api/frp/nodes/create", { name: name, format: fmtEl.value });
+    busy(btn, false);
+    toast(r.message || r.error || T(r.ok ? "节点已创建" : "创建失败"), r.ok);
+    if (r.ok) { nameEl.value = ""; frpSel = r.id; await frpLoadNodes(false); }
+  });
   bind("frpCfgReload", "click", () => frpLoadCfg(false));
   bind("frpCfgSave", "click", async () => {
+    const n = frpSelected();
+    if (!n) return;
     const btn = $("frpCfgSave");
     const content = $("frpConfig").value;
     if (!content.trim()) { toast(T("配置内容不能为空"), false); return; }
     busy(btn, true, T("保存中…"));
-    const r = await post("/api/frp/config", { content: content });
+    const r = await post("/api/frp/config", { id: n.id, content: content });
     busy(btn, false);
     toast(r.message || r.error || T(r.ok ? "配置已保存" : "保存失败"), r.ok);
     if (r.ok) {
       await frpLoadCfg(true);
       $("frpCfgHint").textContent = r.message || T("配置已保存");
-      frpLoad();
+      frpLoadNodes(true);
     } else {
       $("frpCfgHint").textContent = r.error || T("保存失败");
     }

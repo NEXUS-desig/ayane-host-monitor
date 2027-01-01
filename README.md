@@ -42,9 +42,12 @@ Docker / libvirt 虚拟机启停、海外 IP 拦截（nftables）与数据库备
 - **磁盘网络**：磁盘/块设备/网卡/监听端口（端口搜索）信息
 - **自动纠错**：失败 systemd 单元、磁盘占用、可用内存等自检项，支持一键修复（reset-failed / 重启、apt clean、释放页缓存等）
 - **网页 SSH 终端**：右上角「SSH 控制台」，WebSocket + PTY 直连本机 shell，一次性短期令牌鉴权
-- **FRP 穿透（frpc）**：在线编辑 / 上传 `frpc.toml` 配置文件（保存前用 `frpc verify` 校验，自动备份上一版为 `.bak`），
-  一键启动 / 停止 / 重启 frpc 并查看运行状态（PID、启动时间、运行时长、版本）与运行日志；frpc 以独立会话在后台运行，
-  面板重启后按状态文件自动接管。路径由 `frpc_bin` / `frpc_config` / `frpc_log` 配置
+- **FRP 穿透（frpc，多节点 / 多格式）**：
+  - **多节点**：可新建多个节点（每个节点 = 一份独立配置文件 + 独立 frpc 进程 + 独立日志），同时连接不同的 FRPS 服务器、各自启停互不影响；
+    默认节点沿用 `frpc_config` / `frpc_log`，新节点配置存于默认配置同目录的 `nodes/<id>.<ext>`、日志为 `ayane-frpc-<id>.log`；节点注册表在 `state/frp_nodes.json`
+  - **多格式**：支持 `TOML`（推荐）、`INI`（旧版 frpc 格式）、`JSON`、`YAML`，新建节点时选择格式并自动生成对应模板；保存前统一用 `frpc verify -c` 校验（按节点格式），上一版自动备份为 `.bak`，文件权限 600
+  - 在线编辑 / 上传配置文件、一键启动 / 停止 / 重启、查看每个节点的状态（PID、启动时间、运行时长、版本）与运行日志；frpc 以独立会话后台运行，面板重启后按状态文件自动接管
+  - 接口：`GET /api/frp/nodes`、`GET /api/frp/status|config|log?id=`、`POST /api/frp/nodes/create|delete`、`POST /api/frp/action {id, action}`、`POST /api/frp/config {id, content}`（不带 `id` 时操作默认节点，兼容旧调用）
 
 ## 运行要求
 

@@ -725,25 +725,42 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
   <section class="tab-pane" id="pane-frp">
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>FRP 客户端（frpc）</h2></div><span class="panel-sub" id="frpSub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>FRP 节点</h2></div><span class="panel-sub" id="frpSub">--</span></div>
+      <div class="panel-pad">
+        <div class="fm-bar">
+          <input class="fm-input" id="frpNewName" placeholder="新节点名称（如：上海节点）" spellcheck="false" autocomplete="off" maxlength="40">
+          <select class="ctrl" id="frpNewFmt">
+            <option value="toml">TOML（推荐）</option>
+            <option value="ini">INI（旧版）</option>
+            <option value="json">JSON</option>
+            <option value="yaml">YAML</option>
+          </select>
+          <button class="ctrl primary" id="frpNewBtn" type="button">新建节点</button>
+          <button class="ctrl" id="frpRefresh" type="button">刷新</button>
+        </div>
+        <div class="table-wrap"><table><thead><tr><th>节点</th><th>格式</th><th>状态</th><th class="num">操作</th></tr></thead><tbody id="frpNodes"></tbody></table></div>
+        <div class="panel-hint">每个节点是一份独立的 frpc 配置文件与进程，可同时连接不同的 FRPS 服务器；支持 TOML / INI（旧版）/ JSON / YAML 四种格式，保存前会用 frpc verify 校验。新节点的配置文件放在默认配置同目录的 nodes/ 下，日志独立存放。</div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2 id="frpSelH2">节点详情</h2></div><span class="panel-sub" id="frpSelSub">--</span></div>
       <div class="panel-pad">
         <div class="fm-bar">
           <button class="ctrl primary" id="frpStart" type="button">启动</button>
           <button class="ctrl" id="frpStop" type="button">停止</button>
           <button class="ctrl" id="frpRestart" type="button">重启</button>
-          <button class="ctrl" id="frpRefresh" type="button">刷新</button>
         </div>
         <div class="kv-grid" id="frpInfo" style="margin-top:12px"></div>
-        <div class="panel-hint">frpc 以 root 身份在后台运行（独立会话），面板重启后可自动接管；配置文件修改后需重启 frpc 生效。二进制路径、配置文件与日志路径可在 config.json 的 frpc_bin / frpc_config / frpc_log 中配置。</div>
+        <div class="panel-hint">frpc 以 root 身份在后台运行（独立会话），面板重启后可自动接管；配置文件修改后需重启 frpc 生效。二进制路径可在 config.json 的 frpc_bin 中配置，默认节点的配置文件/日志在 frpc_config / frpc_log 中配置。</div>
       </div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#ff6b45"></span><h2>配置文件（frpc.toml）</h2></div><span class="panel-sub" id="frpCfgSub" data-no-i18n>--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#ff6b45"></span><h2 id="frpCfgH2">配置文件</h2></div><span class="panel-sub" id="frpCfgSub" data-no-i18n>--</span></div>
       <div class="panel-pad">
-        <textarea id="frpConfig" class="fm-editor" spellcheck="false" placeholder="serverAddr = &quot;frps.example.com&quot;&#10;serverPort = 7000&#10;auth.token = &quot;your-token&quot;&#10;&#10;[[proxies]]&#10;name = &quot;web&quot;&#10;type = &quot;tcp&quot;&#10;localIP = &quot;127.0.0.1&quot;&#10;localPort = 8099&#10;remotePort = 18099"></textarea>
+        <textarea id="frpConfig" class="fm-editor" spellcheck="false"></textarea>
         <div class="fm-bar" style="margin-top:10px;margin-bottom:0">
           <button class="ctrl primary" id="frpCfgSave" type="button">保存配置</button>
-          <label class="ctrl" for="frpCfgPick">上传配置文件<input id="frpCfgPick" type="file" accept=".toml,.ini,.txt,.conf" hidden></label>
+          <label class="ctrl" for="frpCfgPick">上传配置文件<input id="frpCfgPick" type="file" accept=".toml,.ini,.json,.yaml,.yml,.txt,.conf" hidden></label>
           <button class="ctrl" id="frpCfgReload" type="button">重新加载</button>
           <span class="panel-hint" id="frpCfgHint"></span>
         </div>

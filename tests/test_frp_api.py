@@ -170,6 +170,75 @@ def main():
     st, j = jreq("GET", "/api/frp/log?lines=80")
     check("log shows shutdown", "fake frpc stopping" in (j.get("logs") or ""), (j.get("logs") or "")[-200:])
 
+    # ---------- 多节点 / 多格式 ----------
+    st, j = jreq("GET", "/api/frp/nodes")
+    check("nodes list has default", j.get("ok") is True and j.get("total") == 1 and j["nodes"][0]["id"] == "default" and j["nodes"][0]["format"] == "toml", j)
+
+    created = {}
+    for fmt, label in (("ini", "INI 节点"), ("json", "JSON 节点"), ("yaml", "YAML 节点")):
+        st, j = jreq("POST", "/api/frp/nodes/create", {"name": label, "format": fmt})
+        check("create %s node" % fmt, j.get("ok") is True and j.get("format") == fmt and str(j.get("id", "")).startswith("n"), j)
+        if j.get("ok"):
+            created[fmt] = j["id"]
+            cp = j["config"]["path"]
+            check("%s node file exists with ext" % fmt, os.path.isfile(cp) and cp.endswith("." + fmt) and os.path.dirname(cp).endswith("/nodes"), cp)
+            check("%s node template non-empty" % fmt, open(cp, encoding="utf-8").read().strip() != "")
+            check("%s node separate log" % fmt, (j.get("log_path") or "").endswith("%s.log" % j["id"]), j.get("log_path"))
+    check("all formats created", len(created) == 3, created)
+
+    st, j = jreq("POST", "/api/frp/nodes/create", {"name": "INI 节点", "format": "ini"})
+    check("duplicate node name rejected", j.get("ok") is False and "已存在" in (j.get("error") or ""), j)
+    st, j = jreq("POST", "/api/frp/nodes/create", {"name": "bad", "format": "xml"})
+    check("bad format rejected", j.get("ok") is False, j)
+    st, j = jreq("POST", "/api/frp/nodes/create", {"name": "  ", "format": "toml"})
+    check("empty node name rejected", j.get("ok") is False, j)
+
+    samples = {
+        "ini": "[common]\nserver_addr = 127.0.0.1\nserver_port = 7000\ntoken = abc\n\n[mon]\ntype = tcp\nlocal_ip = 127.0.0.1\nlocal_port = 8099\nremote_port = 28099\n",
+        "json": '{"serverAddr":"127.0.0.1","serverPort":7000,"auth":{"token":"abc"},"proxies":[{"name":"mon","type":"tcp","localIP":"127.0.0.1","localPort":8099,"remotePort":28099}]}\n',
+        "yaml": "serverAddr: 127.0.0.1\nserverPort: 7000\nauth:\n  token: abc\nproxies:\n  - name: mon\n    type: tcp\n    localIP: 127.0.0.1\n    localPort: 8099\n    remotePort: 28099\n",
+    }
+    for fmt, text in samples.items():
+        st, j = jreq("POST", "/api/frp/config", {"id": created[fmt], "content": text})
+        check("save %s config by node id" % fmt, j.get("ok") is True and j.get("verified") is True and j.get("id") == created[fmt], j)
+        st, j = jreq("GET", "/api/frp/config?id=" + created[fmt])
+        check("read back %s config" % fmt, j.get("ok") is True and j.get("content") == text and j.get("format") == fmt, j)
+
+    st, j = jreq("GET", "/api/frp/config")
+    check("legacy config API targets default node", j.get("id") == "default" and j.get("format") == "toml" and j.get("content") == good2, j)
+
+    st, j = jreq("POST", "/api/frp/action", {"id": "default", "action": "start"})
+    check("start default node", j.get("ok") is True and j.get("running") is True, j)
+    st, j = jreq("POST", "/api/frp/action", {"id": created["ini"], "action": "start"})
+    check("start ini node", j.get("ok") is True and j.get("running") is True, j)
+    pid_ini = j.get("pid")
+    st, j = jreq("GET", "/api/frp/nodes")
+    ids_running = sorted(n["id"] for n in j["nodes"] if n["running"])
+    check("multi-node running concurrently", j.get("running") == 2 and ids_running == sorted(["default", created["ini"]]), (j.get("running"), ids_running))
+    time.sleep(1.2)
+    st, j = jreq("GET", "/api/frp/log?id=" + created["ini"] + "&lines=30")
+    check("ini node has its own log", "fake frpc starting" in (j.get("logs") or ""), (j.get("logs") or "")[-160:])
+
+    st, j = jreq("POST", "/api/frp/nodes/delete", {"id": created["ini"]})
+    check("delete running node", j.get("ok") is True, j)
+    time.sleep(0.3)
+    check("deleted node process gone and reaped", not os.path.exists("/proc/%d" % pid_ini), pid_ini)
+    check("deleted node file removed", not os.path.exists(os.path.join(FRP_DIR, "nodes", created["ini"] + ".ini")), "still exists")
+    st, j = jreq("GET", "/api/frp/nodes")
+    check("node removed from list", all(n["id"] != created["ini"] for n in j["nodes"]) and j.get("running") == 1, j)
+    st, j = jreq("GET", "/api/frp/status?id=" + created["ini"])
+    check("deleted node status rejected", j.get("ok") is False and "不存在" in (j.get("error") or ""), j)
+
+    st, j = jreq("POST", "/api/frp/nodes/delete", {"id": "default"})
+    check("default node cannot be deleted", j.get("ok") is False, j)
+
+    jreq("POST", "/api/frp/action", {"id": "default", "action": "stop"})
+    for nid in list(created.values()):
+        if nid != created["ini"]:
+            jreq("POST", "/api/frp/nodes/delete", {"id": nid})
+    st, j = jreq("GET", "/api/frp/nodes")
+    check("cleanup leaves only default node", j.get("total") == 1 and j["nodes"][0]["id"] == "default" and j.get("running") == 0, j)
+
     print("\n%d passed, %d failed" % (PASS, FAIL))
     shutil.rmtree(FRP_DIR, ignore_errors=True)
     return 0 if FAIL == 0 else 1
