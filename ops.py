@@ -8,6 +8,7 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import threading
@@ -2593,7 +2594,344 @@ def backup_log(lines_arg="80"):
     return {"ok": True, "log": out}
 
 
+# ---------------------------------------------------------------- FRP 客户端 (frpc)
+
+FRP_DEFAULT_BIN = "/usr/local/bin/frpc"
+FRP_DEFAULT_CONFIG = "/etc/ayane-frpc/frpc.toml"
+FRP_DEFAULT_LOG = "/var/log/ayane-frpc.log"
+FRP_STATE_PATH = os.path.join(STATE_DIR, "frpc.json")
+FRP_CONFIG_MAX = 256 * 1024
+FRP_LOG_LINES_MAX = 400
+_frp_ver_cache = {}
+_frp_proc = None
+
+
+def _frp_paths():
+    """frpc 二进制 / 配置文件 / 日志路径：来自 config.json 的 frpc_bin、frpc_config、frpc_log。"""
+    def pick(key, default):
+        v = _CFG.get(key)
+        return v.strip() if isinstance(v, str) and v.strip() else default
+    return (pick("frpc_bin", FRP_DEFAULT_BIN), pick("frpc_config", FRP_DEFAULT_CONFIG),
+            pick("frpc_log", FRP_DEFAULT_LOG))
+
+
+def _frp_state():
+    d = _read_json(FRP_STATE_PATH, {})
+    return d if isinstance(d, dict) else {}
+
+
+def _clear_frp_state():
+    try:
+        os.remove(FRP_STATE_PATH)
+    except OSError:
+        pass
+
+
+def _frp_reap():
+    """回收本进程启动的 frpc 子进程，避免退出后留下僵尸进程。"""
+    global _frp_proc
+    p = _frp_proc
+    if p is not None and p.poll() is not None:
+        _frp_proc = None
+
+
+def _proc_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        with open("/proc/%d/stat" % pid, "r") as f:
+            data = f.read()
+        rp = data.rfind(")")
+        if rp != -1 and rp + 2 < len(data) and data[rp + 2] == "Z":
+            return False
+    except OSError:
+        return True
+    return True
+
+
+def _frp_pid():
+    """返回仍在运行且确实是 frpc 的 PID；状态文件过期或 PID 被复用时自动清理。"""
+    st = _frp_state()
+    try:
+        pid = int(st.get("pid") or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    if not pid:
+        return None
+    binp, cfgp, _ = _frp_paths()
+    if not _proc_alive(pid):
+        _clear_frp_state()
+        return None
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            cmdline = f.read().decode("utf-8", "replace").replace("\x00", " ")
+    except OSError:
+        cmdline = ""
+    if cmdline and "frpc" not in cmdline and binp not in cmdline:
+        _clear_frp_state()
+        return None
+    if cmdline and cfgp and cfgp not in cmdline:
+        _clear_frp_state()
+        return None
+    return pid
+
+
+def _tail_text(path, max_bytes=65536, lines=120):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            data = f.read()
+        text = data.decode("utf-8", "replace")
+        if size > max_bytes:
+            nl = text.find("\n")
+            if nl != -1:
+                text = text[nl + 1:]
+        rows = text.splitlines()
+        return "\n".join(rows[-lines:])
+    except OSError:
+        return ""
+
+
+def _frp_version(binp):
+    if not binp or not os.path.isfile(binp) or not os.access(binp, os.X_OK):
+        return ""
+    try:
+        st = os.stat(binp)
+        key = (binp, st.st_mtime, st.st_size)
+    except OSError:
+        key = (binp, 0, 0)
+    if key in _frp_ver_cache:
+        return _frp_ver_cache[key]
+    out, err, _ = run([binp, "-v"], timeout=5)
+    rows = [x.strip() for x in (out or err or "").splitlines() if x.strip()]
+    text = rows[0][:40] if rows else ""
+    _frp_ver_cache[key] = text
+    return text
+
+
+def frp_status():
+    _frp_reap()
+    binp, cfgp, logp = _frp_paths()
+    pid = _frp_pid()
+    st = _frp_state() if pid else {}
+    try:
+        started_ts = float(st.get("started_ts") or 0)
+    except (TypeError, ValueError):
+        started_ts = 0
+    uptime = int(time.time() - started_ts) if pid and started_ts else 0
+    try:
+        cst = os.stat(cfgp)
+        cfg_info = {"path": cfgp, "exists": True, "size": cst.st_size,
+                    "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(cst.st_mtime))}
+    except OSError:
+        cfg_info = {"path": cfgp, "exists": False, "size": 0, "mtime": ""}
+    bin_exists = os.path.isfile(binp)
+    bin_exec = bin_exists and os.access(binp, os.X_OK)
+    return {
+        "ok": True,
+        "running": bool(pid),
+        "pid": pid or 0,
+        "started_at": (st.get("started_at") or "") if pid else "",
+        "uptime_seconds": uptime,
+        "binary": {"path": binp, "exists": bin_exists, "executable": bin_exec,
+                   "version": _frp_version(binp) if bin_exec else ""},
+        "config": cfg_info,
+        "log_path": logp,
+    }
+
+
+def frp_log(lines=120):
+    _, _, logp = _frp_paths()
+    try:
+        lines = int(lines)
+    except (TypeError, ValueError):
+        lines = 120
+    lines = max(10, min(FRP_LOG_LINES_MAX, lines))
+    if not os.path.isfile(logp):
+        return {"ok": True, "logs": "", "path": logp}
+    return {"ok": True, "logs": _tail_text(logp, lines=lines), "path": logp}
+
+
+def frp_config_get():
+    _, cfgp, _ = _frp_paths()
+    info = {"ok": True, "path": cfgp, "exists": False, "content": "", "size": 0, "mtime": ""}
+    try:
+        st = os.stat(cfgp)
+    except OSError:
+        return info
+    if st.st_size > FRP_CONFIG_MAX:
+        return {"ok": False, "error": "配置文件过大（%d 字节，上限 %d）" % (st.st_size, FRP_CONFIG_MAX), "path": cfgp}
+    try:
+        with open(cfgp, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read(FRP_CONFIG_MAX)
+    except OSError as e:
+        return {"ok": False, "error": "读取配置文件失败：%s" % e, "path": cfgp}
+    info.update({"exists": True, "content": text, "size": st.st_size,
+                 "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime))})
+    return info
+
+
+def frp_config_save(content):
+    binp, cfgp, _ = _frp_paths()
+    if not isinstance(content, str):
+        return {"ok": False, "error": "配置内容格式错误"}
+    if not content.strip():
+        return {"ok": False, "error": "配置内容不能为空"}
+    data = content.replace("\r\n", "\n").encode("utf-8")
+    if len(data) > FRP_CONFIG_MAX:
+        return {"ok": False, "error": "配置过大（%d 字节，上限 %d）" % (len(data), FRP_CONFIG_MAX)}
+    parent = os.path.dirname(cfgp) or "/"
+    try:
+        os.makedirs(parent, exist_ok=True)
+    except OSError as e:
+        return {"ok": False, "error": "创建配置目录失败：%s" % e}
+    tmp = cfgp + ".tmp-%d" % os.getpid()
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, 0o600)
+    except OSError as e:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return {"ok": False, "error": "写入临时文件失败：%s" % e}
+    verified = None
+    if os.path.isfile(binp) and os.access(binp, os.X_OK):
+        out, err, rc = run([binp, "verify", "-c", tmp], timeout=8)
+        if rc != 0:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            detail = ((err or "") + "\n" + (out or "")).strip()[:500]
+            return {"ok": False, "error": "配置校验未通过：%s" % (detail or "frpc verify 失败")}
+        verified = True
+    try:
+        if os.path.isfile(cfgp):
+            shutil.copy2(cfgp, cfgp + ".bak")
+        os.replace(tmp, cfgp)
+        os.chmod(cfgp, 0o600)
+    except OSError as e:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return {"ok": False, "error": "保存配置文件失败：%s" % e}
+    restart_hint = "配置已保存，重启 frpc 后生效" if _frp_pid() else "配置已保存"
+    return {"ok": True, "message": restart_hint, "path": cfgp, "size": len(data), "verified": bool(verified)}
+
+
+def frp_start():
+    global _frp_proc
+    _frp_reap()
+    binp, cfgp, logp = _frp_paths()
+    pid = _frp_pid()
+    if pid:
+        res = frp_status()
+        res["message"] = "frpc 已在运行（PID %d）" % pid
+        return res
+    if not os.path.isfile(binp):
+        return {"ok": False, "error": "未找到 frpc 可执行文件：%s（请先安装 frpc，或在 config.json 配置 frpc_bin）" % binp}
+    if not os.access(binp, os.X_OK):
+        return {"ok": False, "error": "frpc 没有执行权限：%s" % binp}
+    if not os.path.isfile(cfgp):
+        return {"ok": False, "error": "配置文件不存在：%s（请先在下方编辑并保存 frpc 配置）" % cfgp}
+    log_parent = os.path.dirname(logp) or "/"
+    try:
+        os.makedirs(log_parent, exist_ok=True)
+    except OSError:
+        pass
+    try:
+        logfh = open(logp, "ab")
+    except OSError as e:
+        return {"ok": False, "error": "无法打开日志文件 %s：%s" % (logp, e)}
+    try:
+        logfh.write(("\n[%s] ---- 启动 frpc：%s -c %s ----\n" % (_now(), binp, cfgp)).encode("utf-8"))
+        logfh.flush()
+        proc = subprocess.Popen(
+            [binp, "-c", cfgp], stdin=subprocess.DEVNULL, stdout=logfh, stderr=subprocess.STDOUT,
+            cwd=os.path.dirname(cfgp) or "/", start_new_session=True, close_fds=True,
+        )
+    except OSError as e:
+        return {"ok": False, "error": "启动 frpc 失败：%s" % e}
+    finally:
+        try:
+            logfh.close()
+        except OSError:
+            pass
+    _frp_proc = proc
+    _write_json(FRP_STATE_PATH, {"pid": proc.pid, "started_at": _now(), "started_ts": time.time(),
+                                 "binary": binp, "config": cfgp})
+    time.sleep(0.6)
+    if proc.poll() is not None:
+        _clear_frp_state()
+        tail = _tail_text(logp, max_bytes=8192, lines=12)
+        return {"ok": False, "error": "frpc 启动后立即退出（退出码 %s）\n%s" % (proc.returncode, tail)}
+    res = frp_status()
+    res["message"] = "frpc 已启动（PID %d）" % proc.pid
+    return res
+
+
+def frp_stop():
+    pid = _frp_pid()
+    if not pid:
+        _clear_frp_state()
+        res = frp_status()
+        res["message"] = "frpc 未在运行"
+        return res
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+    deadline = time.time() + 6
+    while time.time() < deadline:
+        if not _proc_alive(pid):
+            break
+        time.sleep(0.2)
+    if _proc_alive(pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        time.sleep(0.3)
+    deadline = time.time() + 2
+    while time.time() < deadline:
+        _frp_reap()
+        if _frp_proc is None:
+            break
+        time.sleep(0.1)
+    _clear_frp_state()
+    res = frp_status()
+    res["message"] = "frpc 已停止"
+    return res
+
+
+def frp_action(action):
+    action = str(action or "").strip().lower()
+    if action == "start":
+        return frp_start()
+    if action == "stop":
+        return frp_stop()
+    if action == "restart":
+        frp_stop()
+        return frp_start()
+    return {"ok": False, "error": "不支持的操作：%s" % action}
+
+
 def handle_get(path, query):
+    if path == "/api/frp/status":
+        return frp_status()
+    if path == "/api/frp/config":
+        return frp_config_get()
+    if path == "/api/frp/log":
+        return frp_log(_q(query, "lines", "120"))
     if path == "/api/geo/status":
         return geo_status()
     if path == "/api/files/list":
@@ -2640,6 +2978,10 @@ def handle_get(path, query):
 
 
 def handle_post(path, payload):
+    if path == "/api/frp/action":
+        return frp_action(payload.get("action"))
+    if path == "/api/frp/config":
+        return frp_config_save(payload.get("content"))
     if path == "/api/geo/toggle":
         return _geo_apply(bool(payload.get("enable")))
     if path == "/api/geo/refresh":

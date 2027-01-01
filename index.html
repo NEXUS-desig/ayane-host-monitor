@@ -4,22 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>宿主机资源监控</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%235b8def'/%3E%3Cpath d='M6 17h5l2-6 4 12 3-8h6' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23ff6b45'/%3E%3Cpath d='M6 17h5l2-6 4 12 3-8h6' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/xterm.css">
 <style>
 :root{
   --font:"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,"Segoe UI",sans-serif;
   --mono:"JetBrains Mono","Cascadia Mono","SFMono-Regular","Consolas",ui-monospace,monospace;
-  --accent:#5b8def; --accent-soft:rgba(91,141,239,.12);
-  --ok:#3fb67a; --warn:#d9a441; --bad:#e56060;
-  --teal:#34a89a;
+  --accent:#ff6b45; --accent-soft:rgba(255,107,69,.12);
+  --ok:#59d499; --warn:#d8b26a; --bad:#e07a70;
+  --teal:#59d499;
   --radius:10px; --radius-sm:6px;
 }
 html[data-theme="dark"]{
   --bg:#0c0e12; --surface:#12151b; --surface-2:#171b22; --surface-3:#1d222b;
   --surface-hover:#1b2029;
   --border:#232933; --border-strong:#303846;
-  --text:#e6e9ee; --text-2:#b6bfcc; --muted:#7d8797; --faint:#5b6472;
+  --text:#e6e9ee; --text-2:#b6bfcc; --muted:#8f897f; --faint:#5b6472;
   --chart-grid:rgba(140,155,180,.14);
   --term-bg:#0b0e12;
   color-scheme:dark;
@@ -58,8 +58,8 @@ svg{display:block;flex:none}
 .actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .ctrl{height:32px;padding:0 11px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text-2);font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:6px;cursor:pointer;transition:background .15s,border-color .15s,color .15s;white-space:nowrap}
 .ctrl:hover{background:var(--surface-hover);border-color:var(--border-strong);color:var(--text)}
-.ctrl.primary{border-color:rgba(91,141,239,.45);background:var(--accent-soft);color:var(--accent)}
-.ctrl.primary:hover{background:rgba(91,141,239,.18);border-color:rgba(91,141,239,.65);color:var(--accent)}
+.ctrl.primary{border-color:rgba(255,107,69,.45);background:var(--accent-soft);color:var(--accent)}
+.ctrl.primary:hover{background:rgba(255,107,69,.18);border-color:rgba(255,107,69,.65);color:var(--accent)}
 select.ctrl{cursor:pointer;outline:none;padding-right:8px}
 
 /* layout */
@@ -144,17 +144,17 @@ select.ctrl{cursor:pointer;outline:none;padding-right:8px}
 .act-group{display:flex;align-items:center;gap:4px;flex:none}
 .act{height:24px;padding:0 7px;border-radius:4px;border:1px solid var(--border);background:var(--surface);color:var(--text-2);font-size:10.5px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s}
 .act:hover{background:var(--surface-hover);border-color:var(--border-strong);color:var(--text)}
-.act.primary{color:var(--accent);border-color:rgba(91,141,239,.42);background:var(--accent-soft)}
-.act.danger{color:var(--bad);border-color:rgba(229,96,96,.32);background:rgba(229,96,96,.06)}
-.act.danger:hover{background:rgba(229,96,96,.13);border-color:rgba(229,96,96,.55)}
+.act.primary{color:var(--accent);border-color:rgba(255,107,69,.42);background:var(--accent-soft)}
+.act.danger{color:var(--bad);border-color:rgba(224,122,112,.32);background:rgba(224,122,112,.06)}
+.act.danger:hover{background:rgba(224,122,112,.13);border-color:rgba(224,122,112,.55)}
 .act:disabled{opacity:.45;cursor:default}
 .ops-row{display:flex;align-items:center;gap:9px;padding:7px 9px;border-radius:var(--radius-sm);background:var(--surface-2);border:1px solid var(--border);font-size:11.5px;min-width:0}
 .ops-row .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
 .ops-row .sub{color:var(--muted);font-size:10px;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400}
 .badge{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border-radius:4px;font-size:10px;font-weight:500;white-space:nowrap;background:var(--surface-3);border:1px solid var(--border);color:var(--muted)}
-.badge.ok{color:var(--ok);border-color:rgba(63,182,122,.28);background:rgba(63,182,122,.08)}
-.badge.bad{color:var(--bad);border-color:rgba(229,96,96,.28);background:rgba(229,96,96,.08)}
-.badge.warn{color:var(--warn);border-color:rgba(217,164,65,.28);background:rgba(217,164,65,.08)}
+.badge.ok{color:var(--ok);border-color:rgba(89,212,153,.28);background:rgba(89,212,153,.08)}
+.badge.bad{color:var(--bad);border-color:rgba(224,122,112,.28);background:rgba(224,122,112,.08)}
+.badge.warn{color:var(--warn);border-color:rgba(216,178,106,.28);background:rgba(216,178,106,.08)}
 .badge i{width:5px;height:5px;border-radius:50%;background:currentColor}
 .table-wrap{overflow:auto}
 table{width:100%;border-collapse:collapse;font-size:11.5px}
@@ -168,12 +168,12 @@ td.num,th.num{text-align:right;font-family:var(--mono)}
 .empty{padding:14px;text-align:center;color:var(--muted);font-size:11.5px}
 .panel-hint{margin-top:8px;font-size:10px;color:var(--muted);line-height:1.4}
 .footer{max-width:1440px;margin:0 auto;padding:0 24px 22px;color:var(--muted);font-size:11px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.banner{display:none;margin-bottom:12px;padding:9px 12px;border-radius:var(--radius-sm);border:1px solid rgba(229,96,96,.38);background:rgba(229,96,96,.08);color:var(--bad);font-size:12px;font-weight:500}
+.banner{display:none;margin-bottom:12px;padding:9px 12px;border-radius:var(--radius-sm);border:1px solid rgba(224,122,112,.38);background:rgba(224,122,112,.08);color:var(--bad);font-size:12px;font-weight:500}
 .banner.show{display:block}
 .toast{position:fixed;right:20px;bottom:20px;z-index:200;max-width:min(380px,calc(100vw - 32px));padding:10px 12px;border-radius:6px;border:1px solid var(--border-strong);background:var(--surface);color:var(--text);font-size:12px;box-shadow:0 8px 24px rgba(0,0,0,.25);opacity:0;transform:translateY(8px);pointer-events:none;transition:opacity .18s,transform .18s}
 .toast.show{opacity:1;transform:none}
-.toast.ok{border-color:rgba(63,182,122,.5)}
-.toast.bad{border-color:rgba(229,96,96,.55);color:var(--bad)}
+.toast.ok{border-color:rgba(89,212,153,.5)}
+.toast.bad{border-color:rgba(224,122,112,.55);color:var(--bad)}
 
 /* SSH terminal */
 .term-overlay{position:fixed;inset:0;z-index:100;background:rgba(6,8,12,.66);display:none;align-items:center;justify-content:center;padding:16px}
@@ -182,8 +182,8 @@ td.num,th.num{text-align:right;font-family:var(--mono)}
 .term-bar{display:flex;align-items:center;gap:10px;padding:9px 12px;background:#12161d;border-bottom:1px solid #222833;color:#d7dde8;flex:none;min-height:44px}
 .term-title{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;white-space:nowrap}
 .term-title .t-dot{width:7px;height:7px;border-radius:50%;background:#6b7688;flex:none}
-.term-title .t-dot.connected{background:#3fb67a}
-.term-title .t-dot.connecting{background:#d9a441}
+.term-title .t-dot.connected{background:#59d499}
+.term-title .t-dot.connecting{background:#d8b26a}
 .term-meta{font-family:var(--mono);font-size:11px;color:#7e8a9c;margin-left:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .term-actions{margin-left:auto;display:flex;gap:6px;flex:none}
 .tbtn{height:26px;padding:0 9px;border-radius:5px;border:1px solid #2b3340;background:#171c24;color:#c8d1dd;font-size:11px;cursor:pointer;font-family:inherit;transition:background .15s,border-color .15s}
@@ -224,7 +224,7 @@ td.num,th.num{text-align:right;font-family:var(--mono)}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 4px}
 .tab{height:32px;padding:0 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text-2);font-size:12.5px;font-weight:500;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
 .tab:hover{background:var(--surface-hover);color:var(--text)}
-.tab.is-active{background:var(--accent-soft);border-color:rgba(91,141,239,.45);color:var(--accent);font-weight:600}
+.tab.is-active{background:var(--accent-soft);border-color:rgba(255,107,69,.45);color:var(--accent);font-weight:600}
 .tab-pane{display:none;margin-top:12px}
 .tab-pane.is-active{display:block}
 .tab-pane .panel{margin-bottom:14px}
@@ -232,8 +232,8 @@ td.num,th.num{text-align:right;font-family:var(--mono)}
 .fm-input{height:30px;padding:0 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font-size:12px;font-family:var(--mono);flex:1;min-width:180px}
 .fm-input.sm{flex:0 1 220px;min-width:130px}
 .fm-input:focus{outline:none;border-color:var(--accent)}
-.ctrl.danger{color:var(--bad);border-color:rgba(229,96,96,.35)}
-.ctrl.danger:hover{background:rgba(229,96,96,.1)}
+.ctrl.danger{color:var(--bad);border-color:rgba(224,122,112,.35)}
+.ctrl.danger:hover{background:rgba(224,122,112,.1)}
 .us-check{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2)}
 .fm-editor{width:100%;min-height:360px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);color:var(--text);font-family:var(--mono);font-size:12px;line-height:1.55;padding:10px 12px;resize:vertical}
 .pre{margin:0;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);font-family:var(--mono);font-size:11.5px;line-height:1.6;color:var(--text-2);white-space:pre-wrap;word-break:break-all;max-height:320px;overflow:auto}
@@ -249,7 +249,7 @@ a.fm-link:hover{text-decoration:underline}
 
 .upd-progress{margin:0 0 12px;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2)}
 .upd-progress .upd-bar{height:8px;border-radius:99px;background:var(--surface-3);overflow:hidden;position:relative}
-.upd-progress .upd-bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--accent),#34a89a);transition:width .4s ease}
+.upd-progress .upd-bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--accent),#59d499);transition:width .4s ease}
 .upd-progress .upd-bar.indeterminate i{width:35%!important;position:absolute;animation:upd-slide 1.1s linear infinite}
 @keyframes upd-slide{0%{left:-35%}100%{left:100%}}
 .fm-overlay{position:fixed;inset:0;z-index:110;background:rgba(6,8,12,.66);display:none;align-items:center;justify-content:center;padding:16px}
@@ -314,7 +314,7 @@ html[data-theme="light"] #pane-files{--fm-ok-text:#1c7a4b;--fm-warn-text:#8a5a00
 html[data-theme="light"] #pane-files .ctrl.primary{color:var(--fm-accent-text)}
 html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border-color:rgba(179,38,30,.32);background:rgba(179,38,30,.05)}
 .fm-server{position:relative}
-.fm-dropveil{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(91,141,239,.10);border:2px dashed var(--accent);border-radius:var(--radius);font-size:13px;font-weight:600;color:var(--accent);z-index:5;pointer-events:none;text-align:center;padding:12px}
+.fm-dropveil{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(255,107,69,.10);border:2px dashed var(--accent);border-radius:var(--radius);font-size:13px;font-weight:600;color:var(--accent);z-index:5;pointer-events:none;text-align:center;padding:12px}
 .fm-server.is-dragover .fm-dropveil{display:flex}
 @media (max-width:1100px){.fm-dual{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.fm-item,.fm-item-prog > i,.fm-dropzone{transition:none}}
@@ -326,6 +326,8 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 .ui-confirm-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 16px;background:var(--surface-2);border-top:1px solid var(--border)}
 .upd-progress-text{display:flex;justify-content:space-between;gap:10px;margin-top:6px;font-size:11.5px;color:var(--text-2)}
 </style>
+<link rel="stylesheet" href="/static/ayane-ui.css?v=20261231a">
+<link rel="stylesheet" href="/static/ayane-theme.css?v=20261231a">
 </head>
 <body>
 <header class="topbar">
@@ -337,8 +339,8 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
       <div><h1>宿主机资源监控</h1><p>HOST MONITOR</p></div>
     </div>
     <div class="top-meta">
-      <span class="pill mono" id="pillHost">--</span>
-      <span class="pill" id="pillOs">--</span>
+      <span class="pill mono" id="pillHost" data-no-i18n>--</span>
+      <span class="pill" id="pillOs" data-no-i18n>--</span>
       <span class="pill live" id="pillLive"><i></i> 实时</span>
     </div>
     <div class="spacer"></div>
@@ -369,6 +371,7 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
     <button class="tab" data-pane="logs" type="button">日志</button>
     <button class="tab" data-pane="updates" type="button">更新</button>
     <button class="tab" data-pane="backup" type="button">数据库备份</button>
+    <button class="tab" data-pane="frp" type="button">FRP 穿透</button>
     <button class="tab" data-pane="system" type="button">磁盘网络</button>
     <button class="tab" data-pane="diagnose" type="button">自动纠错</button>
   </nav>
@@ -394,12 +397,12 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
       <div class="stat-sub" id="statLoadSub">--</div>
     </div>
     <div class="stat-card">
-      <div class="stat-head"><span class="stat-label"><span class="stat-icon" id="icUp"></span>运行时间</span><span class="pill mono" id="statBoot">--</span></div>
+      <div class="stat-head"><span class="stat-label"><span class="stat-icon" id="icUp"></span>运行时间</span><span class="pill mono" id="statBoot" data-no-i18n>--</span></div>
       <div class="stat-value" id="statUptime" style="font-size:21px">--</div>
       <div class="stat-sub" id="statUptimeSub">--</div>
     </div>
     <div class="stat-card">
-      <div class="stat-head"><span class="stat-label"><span class="stat-icon" id="icNet"></span>网络吞吐</span><span class="pill mono" id="statNetIf">--</span></div>
+      <div class="stat-head"><span class="stat-label"><span class="stat-icon" id="icNet"></span>网络吞吐</span><span class="pill mono" id="statNetIf" data-no-i18n>--</span></div>
       <div class="stat-value" id="statNet" style="font-size:20px">--</div>
       <div class="stat-sub" id="statNetSub">--</div>
     </div>
@@ -414,28 +417,28 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
     <div class="panel">
       <div class="panel-head">
         <div class="panel-title"><span class="dot"></span><h2>CPU 使用率</h2></div>
-        <div class="legend"><span><i style="background:#5b8def"></i>当前 <b id="lgCpu">--</b></span></div>
+        <div class="legend"><span><i style="background:#ff6b45"></i>当前 <b id="lgCpu">--</b></span></div>
       </div>
       <div class="chart-body"><canvas id="chartCpu"></canvas></div>
     </div>
     <div class="panel">
       <div class="panel-head">
-        <div class="panel-title"><span class="dot" style="background:#34a89a"></span><h2>内存使用率</h2></div>
-        <div class="legend"><span><i style="background:#34a89a"></i>当前 <b id="lgMem">--</b></span></div>
+        <div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>内存使用率</h2></div>
+        <div class="legend"><span><i style="background:#59d499"></i>当前 <b id="lgMem">--</b></span></div>
       </div>
       <div class="chart-body"><canvas id="chartMem"></canvas></div>
     </div>
     <div class="panel">
       <div class="panel-head">
-        <div class="panel-title"><span class="dot" style="background:#5b8def"></span><h2>网络吞吐</h2></div>
-        <div class="legend"><span><i style="background:#5b8def"></i>下行 <b id="lgRx">--</b></span><span><i style="background:#d9a441"></i>上行 <b id="lgTx">--</b></span></div>
+        <div class="panel-title"><span class="dot" style="background:#ff6b45"></span><h2>网络吞吐</h2></div>
+        <div class="legend"><span><i style="background:#ff6b45"></i>下行 <b id="lgRx">--</b></span><span><i style="background:#d8b26a"></i>上行 <b id="lgTx">--</b></span></div>
       </div>
       <div class="chart-body"><canvas id="chartNet"></canvas></div>
     </div>
     <div class="panel">
       <div class="panel-head">
-        <div class="panel-title"><span class="dot" style="background:#d9a441"></span><h2>磁盘读写</h2></div>
-        <div class="legend"><span><i style="background:#5b8def"></i>读取 <b id="lgRead">--</b></span><span><i style="background:#d9a441"></i>写入 <b id="lgWrite">--</b></span></div>
+        <div class="panel-title"><span class="dot" style="background:#d8b26a"></span><h2>磁盘读写</h2></div>
+        <div class="legend"><span><i style="background:#ff6b45"></i>读取 <b id="lgRead">--</b></span><span><i style="background:#d8b26a"></i>写入 <b id="lgWrite">--</b></span></div>
       </div>
       <div class="chart-body"><canvas id="chartDisk"></canvas></div>
     </div>
@@ -443,7 +446,7 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
   <section class="grid-3">
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot"></span><h2>CPU 详情</h2></div><span class="panel-sub" id="cpuModelSub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot"></span><h2>CPU 详情</h2></div><span class="panel-sub" id="cpuModelSub" data-no-i18n>--</span></div>
       <div class="panel-pad">
         <div class="kv-grid">
           <div class="kv"><span>用户态</span><b id="cpuUser">--</b></div>
@@ -457,34 +460,34 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
       </div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#34a89a"></span><h2>内存详情</h2></div><span style="display:inline-flex;align-items:center;gap:8px"><span class="panel-sub" id="memTotalSub">--</span><button class="ctrl" id="memRelease" type="button" title="清空页缓存 / dentry / inode（drop_caches=3），不会影响正在运行的进程">一键释放内存</button></span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>内存详情</h2></div><span style="display:inline-flex;align-items:center;gap:8px"><span class="panel-sub" id="memTotalSub">--</span><button class="ctrl" id="memRelease" type="button" title="清空页缓存 / dentry / inode（drop_caches=3），不会影响正在运行的进程">一键释放内存</button></span></div>
       <div class="panel-pad">
         <div class="mem-big">
           <div class="ring">
             <svg viewBox="0 0 104 104">
               <circle class="ring-track" cx="52" cy="52" r="42" fill="none" stroke-width="8"></circle>
-              <circle id="memRing" cx="52" cy="52" r="42" fill="none" stroke="#34a89a" stroke-width="8" stroke-linecap="butt" stroke-dasharray="263.89" stroke-dashoffset="263.89"></circle>
+              <circle id="memRing" cx="52" cy="52" r="42" fill="none" stroke="#59d499" stroke-width="8" stroke-linecap="butt" stroke-dasharray="263.89" stroke-dashoffset="263.89"></circle>
             </svg>
             <div class="ring-val"><b id="ringMem">--</b><span>已用</span></div>
           </div>
           <div class="mem-legend">
-            <div class="ml-row"><span><i style="background:#34a89a"></i>已使用</span><b id="memUsed">--</b></div>
-            <div class="ml-row"><span><i style="background:#3fb67a"></i>可用</span><b id="memAvail">--</b></div>
-            <div class="ml-row"><span><i style="background:#7d8797"></i>缓存/Buffers</span><b id="memCache">--</b></div>
-            <div class="ml-row"><span><i style="background:#d9a441"></i>Swap</span><b id="memSwap">--</b></div>
+            <div class="ml-row"><span><i style="background:#59d499"></i>已使用</span><b id="memUsed">--</b></div>
+            <div class="ml-row"><span><i style="background:#59d499"></i>可用</span><b id="memAvail">--</b></div>
+            <div class="ml-row"><span><i style="background:#8f897f"></i>缓存/Buffers</span><b id="memCache">--</b></div>
+            <div class="ml-row"><span><i style="background:#d8b26a"></i>Swap</span><b id="memSwap">--</b></div>
           </div>
         </div>
         <div class="bar" style="margin-top:14px"><i id="swapBar" style="width:0%"></i></div>
       </div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#7d8797"></span><h2>系统信息</h2></div><span class="panel-sub" id="archSub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#8f897f"></span><h2>系统信息</h2></div><span class="panel-sub" id="archSub" data-no-i18n>--</span></div>
       <div class="panel-pad">
         <div class="kv-grid">
-          <div class="kv"><span>主机名</span><b id="sysHost">--</b></div>
-          <div class="kv"><span>内核</span><b id="sysKernel">--</b></div>
-          <div class="kv" style="grid-column:1/-1"><span>操作系统</span><b id="sysOs">--</b></div>
-          <div class="kv" style="grid-column:1/-1"><span>处理器</span><b id="sysCpuModel">--</b></div>
+          <div class="kv"><span>主机名</span><b id="sysHost" data-no-i18n>--</b></div>
+          <div class="kv"><span>内核</span><b id="sysKernel" data-no-i18n>--</b></div>
+          <div class="kv" style="grid-column:1/-1"><span>操作系统</span><b id="sysOs" data-no-i18n>--</b></div>
+          <div class="kv" style="grid-column:1/-1"><span>处理器</span><b id="sysCpuModel" data-no-i18n>--</b></div>
           <div class="kv"><span>逻辑核心</span><b id="sysCores">--</b></div>
           <div class="kv"><span>启动时间</span><b id="sysBoot">--</b></div>
           <div class="kv" style="grid-column:1/-1"><span>频率</span><b id="sysFreq">--</b></div>
@@ -496,15 +499,15 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
   <section class="grid-3">
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#d9a441"></span><h2>磁盘使用</h2></div><span class="panel-sub" id="diskSub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#d8b26a"></span><h2>磁盘使用</h2></div><span class="panel-sub" id="diskSub">--</span></div>
       <div class="panel-pad"><div class="list" id="disks"></div></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#34a89a"></span><h2>网络接口</h2></div><span class="panel-sub" id="netSub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>网络接口</h2></div><span class="panel-sub" id="netSub">--</span></div>
       <div class="panel-pad"><div class="list" id="netIfs"></div></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#e56060"></span><h2>温度传感器</h2></div><span class="panel-sub" id="tempSub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#e07a70"></span><h2>温度传感器</h2></div><span class="panel-sub" id="tempSub">--</span></div>
       <div class="panel-pad"><div class="list" id="temps"></div></div>
     </div>
   </section>
@@ -515,18 +518,18 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
       <div class="panel-pad"><div class="list" id="containers"></div></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#7d8797"></span><h2>虚拟机</h2></div><span class="panel-sub" id="vmSub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#8f897f"></span><h2>虚拟机</h2></div><span class="panel-sub" id="vmSub">--</span></div>
       <div class="panel-pad"><div class="list" id="vms"></div></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#3fb67a"></span><h2>服务状态</h2></div><span class="panel-sub" id="svcSub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>服务状态</h2></div><span class="panel-sub" id="svcSub">--</span></div>
       <div class="panel-pad"><div class="list" id="services"></div><div class="panel-hint">systemd 服务可通过右上角 SSH 控制台管理</div></div>
     </div>
   </section>
 
   <section class="grid-2">
     <div class="panel" style="grid-column:1/-1">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#e56060"></span><h2>占用最高的进程</h2></div><span class="panel-sub">按 CPU 使用率排序（CPU % 为占整机比例，悬停可看单核百分比）</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#e07a70"></span><h2>占用最高的进程</h2></div><span class="panel-sub">按 CPU 使用率排序（CPU % 为占整机比例，悬停可看单核百分比）</span></div>
       <div class="panel-pad table-wrap"><table><thead><tr><th>PID</th><th>用户</th><th>进程</th><th class="num">CPU %</th><th class="num">内存 %</th><th class="num">RSS</th></tr></thead><tbody id="procs"></tbody></table></div>
     </div>
   </section>
@@ -535,7 +538,7 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
   <section class="tab-pane" id="pane-files">
     <div class="fm-dual">
       <div class="panel fm-pane fm-local" id="fmLcPanel">
-        <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#5b8def"></span><h2>本机 · 待上传</h2></div><span class="panel-sub" id="fmLcSub">0 项</span></div>
+        <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#ff6b45"></span><h2>本机 · 待上传</h2></div><span class="panel-sub" id="fmLcSub">0 项</span></div>
         <div class="panel-pad">
           <div class="fm-lc-bar">
             <button class="ctrl primary" id="fmLcUploadAll" type="button">全部上传</button>
@@ -553,11 +556,11 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
         </div>
       </div>
       <div class="panel fm-pane fm-server" id="fmSrvPanel">
-        <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#34a89a"></span><h2>服务器</h2></div><span class="panel-sub" id="fmPath">/</span></div>
+        <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>服务器</h2></div><span class="panel-sub" id="fmPath" data-no-i18n>/</span></div>
         <div class="panel-pad">
           <div class="fm-bar">
             <button class="ctrl" id="fmUp" type="button">上级</button>
-            <input class="fm-input" id="fmPathInput" placeholder="/path/to/dir" spellcheck="false">
+            <input class="fm-input" id="fmPathInput" placeholder="/path/to/dir" spellcheck="false" data-no-i18n>
             <button class="ctrl" id="fmGo" type="button">前往</button>
             <button class="ctrl" id="fmMkdir" type="button">新建目录</button>
             <button class="ctrl" id="fmNewFile" type="button">新建文件</button>
@@ -577,7 +580,7 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
       </div>
     </div>
     <div class="panel" id="fmEditorPanel" hidden>
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#34a89a"></span><h2>编辑文件</h2></div><span class="panel-sub" id="fmEditPath">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>编辑文件</h2></div><span class="panel-sub" id="fmEditPath" data-no-i18n>--</span></div>
       <div class="panel-pad">
         <textarea id="fmEditor" class="fm-editor" spellcheck="false"></textarea>
         <div class="fm-bar" style="margin-top:10px;margin-bottom:0"><button class="ctrl primary" id="fmSave" type="button">保存</button><button class="ctrl" id="fmCloseEdit" type="button">关闭</button><span class="panel-hint" id="fmEditHint"></span></div>
@@ -587,7 +590,7 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
   <section class="tab-pane" id="pane-users">
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#3fb67a"></span><h2>用户管理</h2></div><span class="panel-sub" id="usSub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>用户管理</h2></div><span class="panel-sub" id="usSub">--</span></div>
       <div class="panel-pad">
         <div class="fm-bar">
           <input class="fm-input sm" id="usName" placeholder="新用户名（小写字母/数字/_/-）" spellcheck="false" autocomplete="off">
@@ -604,30 +607,30 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
   <section class="tab-pane" id="pane-ssh">
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#5b8def"></span><h2>当前登录会话</h2></div><button class="ctrl" id="sshRefresh" type="button">刷新</button></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#ff6b45"></span><h2>当前登录会话</h2></div><button class="ctrl" id="sshRefresh" type="button">刷新</button></div>
       <div class="panel-pad"><pre class="pre" id="sshWho">--</pre></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#34a89a"></span><h2>SSH 配置摘要</h2></div><span class="panel-sub">sshd -T</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>SSH 配置摘要</h2></div><span class="panel-sub">sshd -T</span></div>
       <div class="panel-pad"><div class="kv-grid" id="sshCfg"></div></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#3fb67a"></span><h2>最近成功登录</h2></div><span class="panel-sub">last</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>最近成功登录</h2></div><span class="panel-sub">last</span></div>
       <div class="panel-pad"><pre class="pre" id="sshLast">--</pre></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#e56060"></span><h2>最近失败登录</h2></div><span class="panel-sub">lastb</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#e07a70"></span><h2>最近失败登录</h2></div><span class="panel-sub">lastb</span></div>
       <div class="panel-pad"><pre class="pre" id="sshLastb">--</pre></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#d9a441"></span><h2>sshd 日志（近 7 天）</h2></div><span class="panel-sub">journalctl -u ssh</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#d8b26a"></span><h2>sshd 日志（近 7 天）</h2></div><span class="panel-sub">journalctl -u ssh</span></div>
       <div class="panel-pad"><pre class="pre log-pre" id="sshLog">--</pre></div>
     </div>
   </section>
 
   <section class="tab-pane" id="pane-geo">
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#e56060"></span><h2>海外拦截</h2></div><span class="panel-sub" id="geoState">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#e07a70"></span><h2>海外拦截</h2></div><span class="panel-sub" id="geoState">--</span></div>
       <div class="panel-pad">
         <p class="panel-hint" style="margin-top:0">开启后，除中国大陆 IP 与内网（127/8、10/8、172.16/12、192.168/16、100.64/10、169.254/16、IPv6 本地链路）外，所有入站新连接一律丢弃（nftables prerouting，早于 DNAT，含 Docker 映射端口）；已建立连接与 DHCP 不受影响。</p>
         <div class="fm-bar" style="margin-top:10px">
@@ -647,21 +650,21 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
   <section class="tab-pane" id="pane-services">
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#3fb67a"></span><h2>systemd 服务</h2></div><span class="panel-sub" id="svc2Sub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>systemd 服务</h2></div><span class="panel-sub" id="svc2Sub">--</span></div>
       <div class="panel-pad">
         <div class="fm-bar"><input class="fm-input" id="svcFilter" placeholder="筛选服务名 / 描述" spellcheck="false"><button class="ctrl" id="svcRefresh" type="button">刷新</button></div>
         <div class="table-wrap"><table><thead><tr><th>服务</th><th>状态</th><th>自启</th><th>描述</th><th class="num">操作</th></tr></thead><tbody id="svcList"></tbody></table></div>
       </div>
     </div>
     <div class="panel" id="svcLogPanel" hidden>
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#d9a441"></span><h2>服务日志</h2></div><span class="panel-sub" id="svcLogTitle">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#d8b26a"></span><h2>服务日志</h2></div><span class="panel-sub" id="svcLogTitle">--</span></div>
       <div class="panel-pad"><pre class="pre log-pre" id="svcLogs"></pre></div>
     </div>
   </section>
 
   <section class="tab-pane" id="pane-logs">
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#d9a441"></span><h2>系统日志</h2></div><span class="panel-sub">journalctl</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#d8b26a"></span><h2>系统日志</h2></div><span class="panel-sub">journalctl</span></div>
       <div class="panel-pad">
         <div class="fm-bar">
           <input class="fm-input sm" id="lgUnit" placeholder="unit（可空，如 nginx.service）" spellcheck="false">
@@ -676,7 +679,7 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
   <section class="tab-pane" id="pane-updates">
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#5b8def"></span><h2>软件更新（apt）</h2></div><span class="panel-sub" id="updSub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#ff6b45"></span><h2>软件更新（apt）</h2></div><span class="panel-sub" id="updSub">--</span></div>
       <div class="panel-pad">
         <div class="fm-bar">
           <button class="ctrl" id="updRefresh" type="button">刷新软件源</button>
@@ -695,7 +698,7 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
   <section class="tab-pane" id="pane-backup">
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#e0a94a"></span><h2>数据库备份</h2></div><span class="panel-sub" id="bkSub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#d8b26a"></span><h2>数据库备份</h2></div><span class="panel-sub" id="bkSub">--</span></div>
       <div class="panel-pad">
         <div class="fm-bar">
           <button class="ctrl primary" id="bkRun" type="button">立即备份</button>
@@ -711,30 +714,62 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
       </div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#7a8bc9"></span><h2>备份文件</h2></div><span class="panel-sub" id="bkFilesSub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#8f897f"></span><h2>备份文件</h2></div><span class="panel-sub" id="bkFilesSub">--</span></div>
       <div class="table-wrap"><table><thead><tr><th>类型</th><th>文件</th><th>时间</th><th class="num">大小</th></tr></thead><tbody id="bkFiles"></tbody></table></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#8a94a6"></span><h2>备份日志</h2></div><span class="panel-sub" id="bkLogSub">最近 60 行</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#8f897f"></span><h2>备份日志</h2></div><span class="panel-sub" id="bkLogSub">最近 60 行</span></div>
       <div class="panel-pad"><pre class="pre log-pre" id="bkLog">--</pre></div>
+    </div>
+  </section>
+
+  <section class="tab-pane" id="pane-frp">
+    <div class="panel">
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>FRP 客户端（frpc）</h2></div><span class="panel-sub" id="frpSub">--</span></div>
+      <div class="panel-pad">
+        <div class="fm-bar">
+          <button class="ctrl primary" id="frpStart" type="button">启动</button>
+          <button class="ctrl" id="frpStop" type="button">停止</button>
+          <button class="ctrl" id="frpRestart" type="button">重启</button>
+          <button class="ctrl" id="frpRefresh" type="button">刷新</button>
+        </div>
+        <div class="kv-grid" id="frpInfo" style="margin-top:12px"></div>
+        <div class="panel-hint">frpc 以 root 身份在后台运行（独立会话），面板重启后可自动接管；配置文件修改后需重启 frpc 生效。二进制路径、配置文件与日志路径可在 config.json 的 frpc_bin / frpc_config / frpc_log 中配置。</div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#ff6b45"></span><h2>配置文件（frpc.toml）</h2></div><span class="panel-sub" id="frpCfgSub" data-no-i18n>--</span></div>
+      <div class="panel-pad">
+        <textarea id="frpConfig" class="fm-editor" spellcheck="false" placeholder="serverAddr = &quot;frps.example.com&quot;&#10;serverPort = 7000&#10;auth.token = &quot;your-token&quot;&#10;&#10;[[proxies]]&#10;name = &quot;web&quot;&#10;type = &quot;tcp&quot;&#10;localIP = &quot;127.0.0.1&quot;&#10;localPort = 8099&#10;remotePort = 18099"></textarea>
+        <div class="fm-bar" style="margin-top:10px;margin-bottom:0">
+          <button class="ctrl primary" id="frpCfgSave" type="button">保存配置</button>
+          <label class="ctrl" for="frpCfgPick">上传配置文件<input id="frpCfgPick" type="file" accept=".toml,.ini,.txt,.conf" hidden></label>
+          <button class="ctrl" id="frpCfgReload" type="button">重新加载</button>
+          <span class="panel-hint" id="frpCfgHint"></span>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#d8b26a"></span><h2>运行日志</h2></div><span class="panel-sub" id="frpLogSub" data-no-i18n>--</span></div>
+      <div class="panel-pad"><pre class="pre log-pre" id="frpLog">--</pre></div>
     </div>
   </section>
 
   <section class="tab-pane" id="pane-system">
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#d9a441"></span><h2>磁盘分区</h2></div><button class="ctrl" id="sysRefresh" type="button">刷新</button></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#d8b26a"></span><h2>磁盘分区</h2></div><button class="ctrl" id="sysRefresh" type="button">刷新</button></div>
       <div class="panel-pad"><div class="table-wrap"><table><thead><tr><th>文件系统</th><th>挂载点</th><th class="num">总容量</th><th class="num">已用</th><th class="num">可用</th><th class="num">使用率</th></tr></thead><tbody id="sysDisks"></tbody></table></div></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#7d8797"></span><h2>块设备</h2></div><span class="panel-sub">lsblk</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#8f897f"></span><h2>块设备</h2></div><span class="panel-sub">lsblk</span></div>
       <div class="panel-pad"><div class="table-wrap"><table><thead><tr><th>设备</th><th>类型</th><th class="num">大小</th><th>文件系统</th><th>挂载点</th><th>型号</th></tr></thead><tbody id="sysBlocks"></tbody></table></div></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#34a89a"></span><h2>网络接口</h2></div><span class="panel-sub">ip addr</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>网络接口</h2></div><span class="panel-sub">ip addr</span></div>
       <div class="panel-pad"><div class="table-wrap"><table><thead><tr><th>网卡</th><th>状态</th><th>地址</th><th>MAC</th><th>速率</th><th class="num">流量</th></tr></thead><tbody id="sysNics"></tbody></table></div></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#e56060"></span><h2>监听端口</h2></div><span class="panel-sub" id="sysListenSub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#e07a70"></span><h2>监听端口</h2></div><span class="panel-sub" id="sysListenSub">--</span></div>
       <div class="panel-pad">
         <div class="fm-bar"><input class="fm-input" id="sysListenQ" placeholder="搜索端口 / 协议 / 地址 / 进程（如 22、tcp、nginx）" spellcheck="false" autocomplete="off"><button class="ctrl" id="sysListenClear" type="button">清空</button></div>
         <div class="table-wrap"><table><thead><tr><th>协议</th><th>监听地址</th><th>进程</th></tr></thead><tbody id="sysListen"></tbody></table></div>
@@ -744,7 +779,7 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
   <section class="tab-pane" id="pane-diagnose">
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#3fb67a"></span><h2>自动纠错</h2></div><span class="panel-sub" id="dgSub">--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>自动纠错</h2></div><span class="panel-sub" id="dgSub">--</span></div>
       <div class="panel-pad">
         <div class="fm-bar">
           <button class="ctrl primary" id="dgRun" type="button">立即检测</button>
@@ -759,8 +794,8 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 </main>
 
 <footer class="footer">
-  <span>宿主机资源监控 · <span id="footHost">--</span></span>
-  <span>最后更新：<span id="lastUpdate">--</span> · 每 <span id="footInterval">2</span> 秒采样</span>
+  <span>宿主机资源监控 · <span id="footHost" data-no-i18n>--</span></span>
+  <span>最后更新：<span id="lastUpdate" data-no-i18n>--</span> · <span id="footInterval">2</span> 秒采样</span>
 </footer>
 
 <div class="toast" id="toast"></div>
@@ -807,6 +842,8 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
 <script src="/static/xterm.js"></script>
 <script src="/static/addon-fit.js"></script>
+<script src="/static/ayane-i18n-data.js?v=20261231a"></script>
+<script src="/static/ayane-i18n.js?v=20261231a"></script>
 <script>
 (function(){
 "use strict";
@@ -819,15 +856,22 @@ const ICONS={
  disk:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18"/><circle cx="7" cy="17" r="1"/><circle cx="11" cy="17" r="1"/>'
 };
 const $=id=>document.getElementById(id);
+function T(zh,vars){ try{ return window.AyaneI18n?window.AyaneI18n.t(zh,vars):zh; }catch(e){ return zh; } }
 let cssVars=null;
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function svg(name,size){return '<svg width="'+(size||14)+'" height="'+(size||14)+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+ICONS[name]+'</svg>';}
 $("icCpu").innerHTML=svg("cpu",14); $("icMem").innerHTML=svg("mem",14); $("icLoad").innerHTML=svg("load",14);
 $("icUp").innerHTML=svg("up",14); $("icNet").innerHTML=svg("net",14); $("icDisk").innerHTML=svg("disk",14);
 
-const COLORS={cpu:"#5b8def",mem:"#34a89a",rx:"#5b8def",tx:"#d9a441",read:"#5b8def",write:"#d9a441"};
+function chartColors(){
+  return {
+    cpu:getCss("--chart-cpu")||"#ff6b45", mem:getCss("--chart-mem")||"#59d499",
+    rx:getCss("--chart-rx")||"#ff6b45", tx:getCss("--chart-tx")||"#d8b26a",
+    read:getCss("--chart-read")||"#ff6b45", write:getCss("--chart-write")||"#d8b26a"
+  };
+}
 const TEMP_ROLE={cpu:"CPU 封装",cpu_core:"CPU 核心",gpu:"GPU",nic:"网卡",nvme:"NVMe",disk:"磁盘",thermal:"ACPI 热区",hwmon:"传感器"};
-function tempRole(t){ return TEMP_ROLE[t&&t.kind]||"传感器"; }
+function tempRole(t){ return T(TEMP_ROLE[t&&t.kind]||"传感器"); }
 function fmtBytes(n){
   n=Number(n)||0; const u=["B","KB","MB","GB","TB"]; let i=0;
   while(Math.abs(n)>=1024&&i<u.length-1){n/=1024;i++;}
@@ -836,9 +880,9 @@ function fmtBytes(n){
 function fmtRate(n){ return fmtBytes(n)+"/s"; }
 function fmtUptime(s){
   s=Math.floor(Number(s)||0); const d=Math.floor(s/86400), h=Math.floor(s%86400/3600), m=Math.floor(s%3600/60);
-  if(d>0) return d+" 天 "+h+" 小时";
-  if(h>0) return h+" 小时 "+m+" 分";
-  return m+" 分 "+(s%60)+" 秒";
+  if(d>0) return T("{d} 天 {h} 小时",{d:d,h:h});
+  if(h>0) return T("{h} 小时 {m} 分",{h:h,m:m});
+  return T("{m} 分 {s} 秒",{m:m,s:s%60});
 }
 function fmtTime(ts){ if(!ts) return "--"; const d=new Date(ts*1000); const p=n=>n<10?"0"+n:""+n; return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())+" "+p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds()); }
 function fmtTick(ts){ const d=new Date(ts*1000); const p=n=>n<10?"0"+n:""+n; return p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds()); }
@@ -846,15 +890,23 @@ function pctClass(p){ return p>=90?"bad":p>=70?"warn":""; }
 function setBar(el,p){ el.style.width=Math.max(0,Math.min(100,Number(p)||0))+"%"; if(el.parentElement) el.parentElement.className="bar "+(p>=90?"bad":p>=70?"warn":""); }
 
 const themeBtn=$("themeBtn");
-function applyTheme(t){ document.documentElement.setAttribute("data-theme",t); themeBtn.textContent=t==="dark"?"浅色":"深色"; cssVars=null; try{localStorage.setItem("hostmon-theme",t);}catch(e){} }
+function applyTheme(t){ document.documentElement.setAttribute("data-theme",t); themeBtn.textContent=T(t==="dark"?"浅色":"深色"); cssVars=null; try{localStorage.setItem("hostmon-theme",t);}catch(e){} }
 try{ const saved=localStorage.getItem("hostmon-theme"); if(saved==="light"||saved==="dark") applyTheme(saved); else applyTheme("dark"); }catch(e){ applyTheme("dark"); }
 themeBtn.addEventListener("click",()=>{ applyTheme(document.documentElement.getAttribute("data-theme")==="dark"?"light":"dark"); drawAllCharts(); });
 
 let paused=false, timer=null, intervalMs=2000, failCount=0, lastData=null, lastHistory=[], lastSnapTime=0, fetching=false;
 const intervalSel=$("intervalSel"), pauseBtn=$("pauseBtn"), banner=$("banner");
 $("footInterval").textContent="2";
+function updatePauseUI(){
+  pauseBtn.textContent=T(paused?"继续":"暂停");
+  const pill=$("pillLive");
+  if(!pill) return;
+  pill.className="pill "+(paused?"paused":"live");
+  pill.innerHTML="<i></i> "+esc(T(paused?"已暂停":"实时"));
+}
+updatePauseUI();
 intervalSel.addEventListener("change",()=>{ intervalMs=Number(intervalSel.value)||2000; $("footInterval").textContent=String(intervalMs/1000); if(!paused) restartTimer(); });
-pauseBtn.addEventListener("click",()=>{ paused=!paused; pauseBtn.textContent=paused?"继续":"暂停"; const pill=$("pillLive"); pill.className="pill "+(paused?"paused":"live"); pill.innerHTML="<i></i> "+(paused?"已暂停":"实时"); clearTimeout(timer); timer=null; if(!paused){ fetchData(); } });
+pauseBtn.addEventListener("click",()=>{ paused=!paused; updatePauseUI(); clearTimeout(timer); timer=null; if(!paused){ fetchData(); } });
 
 function setupCanvas(id){
   const c=$(id); if(!c) return null; const dpr=window.devicePixelRatio||1;
@@ -871,7 +923,7 @@ function niceMax(v){ if(!v||v<=0) return 1; const exp=Math.pow(10,Math.floor(Mat
 function drawChart(id,series,opts){
   const c=setupCanvas(id); if(!c) return; const {ctx,w,h}=c;
   const pad={l:52,r:14,t:12,b:24}; const cw=w-pad.l-pad.r, ch=h-pad.t-pad.b;
-  const grid=getCss("--chart-grid")||"rgba(140,155,180,.14)"; const muted=getCss("--muted")||"#7d8797";
+  const grid=getCss("--chart-grid")||"rgba(244,240,232,.08)"; const muted=getCss("--muted")||"#8f897f";
   const points=lastHistory||[]; const n=points.length;
   let maxV=0; const data=series.map(s=>points.map(p=>{const v=Number(s.get(p))||0; if(v>maxV) maxV=v; return v;}));
   const yMax=opts&&opts.fixedMax?opts.fixedMax:niceMax(maxV*1.25||1);
@@ -881,7 +933,7 @@ function drawChart(id,series,opts){
     ctx.fillStyle=muted; ctx.textAlign="right"; const val=yMax*(4-i)/4;
     ctx.fillText(opts&&opts.fmt?opts.fmt(val):String(Math.round(val)), pad.l-8, y);
   }
-  if(!n){ ctx.fillStyle=muted; ctx.textAlign="center"; ctx.fillText("等待采样数据…", pad.l+cw/2, pad.t+ch/2); return; }
+  if(!n){ ctx.fillStyle=muted; ctx.textAlign="center"; ctx.fillText(T("等待采样数据…"), pad.l+cw/2, pad.t+ch/2); return; }
   const xs=idx=>pad.l+(n===1?cw/2:cw*idx/(n-1));
   const ys=v=>pad.t+ch-(Math.max(0,Math.min(yMax,v))/yMax)*ch;
   ctx.fillStyle=muted; ctx.textAlign="center"; ctx.textBaseline="top";
@@ -908,10 +960,11 @@ function hexA(hex,a){
 }
 function drawAllCharts(){
   const pctFmt=v=>Math.round(v)+"%";
-  drawChart("chartCpu",[{color:COLORS.cpu,get:p=>p.cpu}],{fixedMax:100,fmt:pctFmt});
-  drawChart("chartMem",[{color:COLORS.mem,get:p=>p.mem}],{fixedMax:100,fmt:pctFmt});
-  drawChart("chartNet",[{color:COLORS.rx,get:p=>p.net_rx},{color:COLORS.tx,get:p=>p.net_tx}],{fmt:v=>fmtRate(v)});
-  drawChart("chartDisk",[{color:COLORS.read,get:p=>p.disk_r},{color:COLORS.write,get:p=>p.disk_w}],{fmt:v=>fmtRate(v)});
+  const C=chartColors();
+  drawChart("chartCpu",[{color:C.cpu,get:p=>p.cpu}],{fixedMax:100,fmt:pctFmt});
+  drawChart("chartMem",[{color:C.mem,get:p=>p.mem}],{fixedMax:100,fmt:pctFmt});
+  drawChart("chartNet",[{color:C.rx,get:p=>p.net_rx},{color:C.tx,get:p=>p.net_tx}],{fmt:v=>fmtRate(v)});
+  drawChart("chartDisk",[{color:C.read,get:p=>p.disk_r},{color:C.write,get:p=>p.disk_w}],{fmt:v=>fmtRate(v)});
 }
 let resizeTimer=null;
 window.addEventListener("resize",()=>{ clearTimeout(resizeTimer); resizeTimer=setTimeout(drawAllCharts,120); });
@@ -921,7 +974,7 @@ let coreEls=null;
 function renderCores(cores){
   const box=$("cores");
   if(!cores.length){
-    if(coreEls){ coreEls=null; box.innerHTML='<div class="empty">暂无核心数据</div>'; }
+    if(coreEls){ coreEls=null; box.innerHTML='<div class="empty">'+esc(T("暂无核心数据"))+'</div>'; }
     return;
   }
   if(!coreEls || coreEls.length!==cores.length || !box.querySelector(".core")){
@@ -941,35 +994,36 @@ function render(d){
   const data=d.data||{}; lastData=data; lastHistory=d.history||[];
   const h=data.host||{}, c=data.cpu||{}, m=data.memory||{}, net=data.network||{}, dio=data.diskio||{}, disks=data.disks||[], temps=data.temps||[];
   const maxT=temps.length?temps.reduce((a,b)=>Number(b.temp)>Number(a.temp)?b:a):null;
+  const nCores=(c.per_core&&c.per_core.length?c.per_core.length:0);
   $("pillHost").textContent=h.hostname||"--";
   $("pillOs").textContent=h.os||"--";
   $("footHost").textContent=(h.hostname||"--")+" · "+(h.kernel||"");
   $("lastUpdate").textContent=fmtTime(data.time);
   $("statCpu").innerHTML=(c.usage!=null?Number(c.usage).toFixed(1):"--")+'<small>%</small>';
   setBar($("barCpu"),c.usage);
-  $("statCpuCore").textContent=(c.per_core&&c.per_core.length?c.per_core.length:0)+" 线程";
-  $("statCpuSub").textContent="用户 "+(c.user||0).toFixed(1)+"% · 内核 "+(c.system||0).toFixed(1)+"% · 等待 "+(c.iowait||0).toFixed(1)+"%";
+  $("statCpuCore").textContent=T("{n} 线程",{n:nCores});
+  $("statCpuSub").textContent=T("用户 {u}% · 内核 {s}% · 等待 {i}%",{u:(c.user||0).toFixed(1),s:(c.system||0).toFixed(1),i:(c.iowait||0).toFixed(1)});
   $("statMem").innerHTML=(m.percent!=null?Number(m.percent).toFixed(1):"--")+'<small>%</small>';
   setBar($("barMem"),m.percent);
-  $("statMemSwap").textContent=m.swap_total?("Swap "+(m.swap_total?Math.round(m.swap_used/m.swap_total*100):0)+"%"):"无 Swap";
-  $("statMemSub").textContent="已用 "+fmtBytes(m.used)+" / 共 "+fmtBytes(m.total);
+  $("statMemSwap").textContent=m.swap_total?T("Swap {p}%",{p:Math.round(m.swap_used/m.swap_total*100)}):T("无 Swap");
+  $("statMemSub").textContent=T("已用 {used} / 共 {total}",{used:fmtBytes(m.used),total:fmtBytes(m.total)});
   const ld=h.load||[0,0,0];
   $("statLoad").textContent=(ld[0]!=null?Number(ld[0]).toFixed(2):"--");
   $("statLoadSub").textContent="1m "+Number(ld[0]||0).toFixed(2)+" · 5m "+Number(ld[1]||0).toFixed(2)+" · 15m "+Number(ld[2]||0).toFixed(2);
-  $("statLoad").title="Linux loadavg（/proc/loadavg）：最近 1/5/15 分钟平均可运行进程数 · 可运行 "+(h.load_running||0)+" / 总进程 "+(h.load_total||0)+" · "+h.cores+" 逻辑线程";
+  $("statLoad").title=T("Linux loadavg（/proc/loadavg）：最近 1/5/15 分钟平均可运行进程数 · 可运行 {run} / 总进程 {total} · {cores} 逻辑线程",{run:h.load_running||0,total:h.load_total||0,cores:h.cores});
   $("statUptime").textContent=fmtUptime(h.uptime);
   $("statBoot").textContent=h.kernel||"--";
-  $("statUptimeSub").textContent="启动于 "+fmtTime(h.boot_time);
+  $("statUptimeSub").textContent=T("启动于 {t}",{t:fmtTime(h.boot_time)});
   $("statNet").innerHTML='<span class="rx">↓ '+fmtRate(net.rx_bps||0)+'</span>';
-  $("statNetSub").innerHTML='<span class="tx">↑ '+fmtRate(net.tx_bps||0)+'</span>　'+(net.interfaces||[]).length+' 个接口';
+  $("statNetSub").innerHTML='<span class="tx">↑ '+fmtRate(net.tx_bps||0)+'</span>　'+esc(T("{n} 个接口",{n:(net.interfaces||[]).length}));
   $("statNetIf").textContent=(net.interfaces&&net.interfaces[0]&&net.interfaces[0].name)||"--";
   $("statDisk").innerHTML='<span class="rd">R '+fmtRate(dio.read_bps||0)+'</span>';
   $("statDiskSub").innerHTML='<span class="wr">W '+fmtRate(dio.write_bps||0)+'</span>　'+Math.round(dio.read_iops||0)+'/'+Math.round(dio.write_iops||0)+' IOPS';
   if(maxT){
-    $("statTemp").textContent="最高 "+Number(maxT.temp).toFixed(0)+"°C";
-    $("statTemp").title="最高温度："+tempRole(maxT)+" · "+(maxT.label||"")+"（"+(maxT.source||"")+(maxT.device?" · "+maxT.device:"")+"）";
+    $("statTemp").textContent=T("最高 {t}°C",{t:Number(maxT.temp).toFixed(0)});
+    $("statTemp").title=T("最高温度：{role} · {label}（{source}{dev}）",{role:tempRole(maxT),label:maxT.label||"",source:maxT.source||"",dev:maxT.device?" · "+maxT.device:""});
   }else{
-    $("statTemp").textContent="温度 --";
+    $("statTemp").textContent=T("温度 --");
     $("statTemp").title="";
   }
   $("lgCpu").textContent=(c.usage||0).toFixed(1)+"%"; $("lgMem").textContent=(m.percent||0).toFixed(1)+"%";
@@ -979,72 +1033,72 @@ function render(d){
   $("cpuUser").textContent=(c.user||0).toFixed(1)+"%"; $("cpuSys").textContent=(c.system||0).toFixed(1)+"%";
   $("cpuIowait").textContent=(c.iowait||0).toFixed(1)+"%"; $("cpuSteal").textContent=(c.steal||0).toFixed(1)+"%";
   $("cpuLoadAvg").textContent=ld.map(x=>Number(x||0).toFixed(2)).join(" / ");
-  $("cpuLoadProcs").textContent=(h.load_running!=null?h.load_running:"--")+" 运行 / "+(h.load_total!=null?h.load_total:"--")+" 总进程";
+  $("cpuLoadProcs").textContent=T("{run} 运行 / {total} 总进程",{run:h.load_running!=null?h.load_running:"--",total:h.load_total!=null?h.load_total:"--"});
   const cores=c.per_core||[];
   renderCores(cores);
-  $("memTotalSub").textContent="总计 "+fmtBytes(m.total);
+  $("memTotalSub").textContent=T("总计 {total}",{total:fmtBytes(m.total)});
   const mp=Number(m.percent)||0; const ring=$("memRing"); const C=2*Math.PI*42; ring.setAttribute("stroke-dasharray",C.toFixed(2)); ring.setAttribute("stroke-dashoffset",(C*(1-mp/100)).toFixed(2));
-  ring.setAttribute("stroke",mp>=90?"#e56060":mp>=70?"#d9a441":"#34a89a");
+  ring.setAttribute("stroke",mp>=90?(getCss("--bad")||"#e07a70"):mp>=70?(getCss("--warn")||"#d8b26a"):(getCss("--ok")||"#59d499"));
   $("ringMem").textContent=mp.toFixed(1)+"%";
   $("memUsed").textContent=fmtBytes(m.used); $("memAvail").textContent=fmtBytes(m.available); $("memCache").textContent=fmtBytes(m.cached);
-  $("memSwap").textContent=m.swap_total?(fmtBytes(m.swap_used)+" / "+fmtBytes(m.swap_total)):"无";
+  $("memSwap").textContent=m.swap_total?(fmtBytes(m.swap_used)+" / "+fmtBytes(m.swap_total)):T("无");
   $("swapBar").style.width=(m.swap_total?Math.min(100,m.swap_used/m.swap_total*100):0)+"%";
   $("archSub").textContent=h.arch||"";
   $("sysHost").textContent=h.hostname||"--"; $("sysKernel").textContent=h.kernel||"--"; $("sysOs").textContent=h.os||"--";
-  $("sysCpuModel").textContent=h.cpu_model||"--"; $("sysCores").textContent=String(h.cores||"--"); $("sysFreq").textContent=h.cpu_freq?(h.cpu_freq+(h.cpu_freq_range?"（全核平均 · 动态 "+h.cpu_freq_range+"）":"")):"--"; $("sysFreq").title=h.cpu_freq_max?("动态调频：当前为全部核心平均值，最高 "+h.cpu_freq_max+"；空闲降频属正常"):"";
+  $("sysCpuModel").textContent=h.cpu_model||"--"; $("sysCores").textContent=String(h.cores||"--"); $("sysFreq").textContent=h.cpu_freq?(h.cpu_freq+(h.cpu_freq_range?T("（全核平均 · 动态 {range}）",{range:h.cpu_freq_range}):"")):"--"; $("sysFreq").title=h.cpu_freq_max?T("动态调频：当前为全部核心平均值，最高 {max}；空闲降频属正常",{max:h.cpu_freq_max}):"";
   $("sysBoot").textContent=fmtTime(h.boot_time);
-  $("sysTemp").textContent=maxT?("最高 "+Number(maxT.temp).toFixed(1)+"°C · "+tempRole(maxT)):"--";
+  $("sysTemp").textContent=maxT?T("最高 {t}°C · {role}",{t:Number(maxT.temp).toFixed(1),role:tempRole(maxT)}):"--";
   $("sysTemp").title=maxT?((maxT.label||"")+" · "+(maxT.source||"")+(maxT.device?" · "+maxT.device:"")+(maxT.detail?" · "+maxT.detail:"")):"";
-  $("diskSub").textContent=disks.length+" 个挂载点";
+  $("diskSub").textContent=T("{n} 个挂载点",{n:disks.length});
   setHTML("disks",disks.length?disks.map(d=>{
     const cl=pctClass(d.percent);
-    return '<div class="disk-row"><div class="disk-top"><span class="disk-name">'+esc(d.mount)+' <code>'+esc(d.device)+' · '+esc(d.fstype)+'</code></span><span class="disk-pct" style="color:'+(cl==="bad"?"var(--bad)":cl==="warn"?"var(--warn)":"var(--text)")+'">'+Number(d.percent).toFixed(1)+'%</span></div><div class="bar '+cl+'"><i style="width:'+Math.max(0,Math.min(100,d.percent))+'%"></i></div><div class="disk-meta"><span>已用 '+fmtBytes(d.used)+'</span><span>可用 '+fmtBytes(d.free)+'</span><span>共 '+fmtBytes(d.total)+'</span></div></div>';
-  }).join(""):'<div class="empty">未发现磁盘数据</div>');
+    return '<div class="disk-row"><div class="disk-top"><span class="disk-name">'+esc(d.mount)+' <code>'+esc(d.device)+' · '+esc(d.fstype)+'</code></span><span class="disk-pct" style="color:'+(cl==="bad"?"var(--bad)":cl==="warn"?"var(--warn)":"var(--text)")+'">'+Number(d.percent).toFixed(1)+'%</span></div><div class="bar '+cl+'"><i style="width:'+Math.max(0,Math.min(100,d.percent))+'%"></i></div><div class="disk-meta"><span>'+esc(T("已用 {v}",{v:fmtBytes(d.used)}))+'</span><span>'+esc(T("可用 {v}",{v:fmtBytes(d.free)}))+'</span><span>'+esc(T("共 {v}",{v:fmtBytes(d.total)}))+'</span></div></div>';
+  }).join(""):'<div class="empty">'+esc(T("未发现磁盘数据"))+'</div>');
   const ifs=net.interfaces||[];
-  $("netSub").textContent=ifs.length+" 个有效接口 · 来自 ip addr";
+  $("netSub").textContent=T("{n} 个有效接口 · 来自 ip addr",{n:ifs.length});
   setHTML("netIfs",ifs.length?ifs.map(i=>{
     const up=i.state==="up"||i.state==="unknown";
-    const role=i.role||({pppoe:"PPPoE 公网",physical:"物理网卡",bridge:"网桥"}[i.kind]||"网卡");
+    const role=T(i.role||({pppoe:"PPPoE 公网",physical:"物理网卡",bridge:"网桥"}[i.kind]||"网卡"));
     const addr=i.ip||i.mac||"";
     return '<div class="net-row" title="'+esc(i.name+" · "+role+(addr?" · "+addr:"")+(i.mac?" · MAC "+i.mac:""))+'"><span class="net-dot '+(up?"up":"")+'"></span><div class="net-main"><div class="net-name">'+esc(i.name)+' <small>'+esc(role)+(addr?' · '+esc(addr):"")+(i.speed_mbps?' · '+i.speed_mbps+' Mbps':'')+'</small></div></div><div class="net-rates"><div><span class="rx">↓</span> <b>'+fmtRate(i.rx_bps)+'</b></div><div><span class="tx">↑</span> <b>'+fmtRate(i.tx_bps)+'</b></div></div></div>';
-  }).join(""):'<div class="empty">未发现网络接口</div>');
-  $("tempSub").textContent=temps.length+" 个传感器"+(maxT?" · 最高 "+Number(maxT.temp).toFixed(1)+"°C":"");
+  }).join(""):'<div class="empty">'+esc(T("未发现网络接口"))+'</div>');
+  $("tempSub").textContent=temps.length?T("{n} 个传感器 · 最高 {t}°C",{n:temps.length,t:(maxT?Number(maxT.temp):0).toFixed(1)}):T("{n} 个传感器",{n:0});
   setHTML("temps",temps.length?temps.map(t=>{
     const tv=Number(t.temp)||0;
     const cl=tv>=85?"bad":tv>=70?"warn":"";
     const src=(t.source||"")+(t.device?" · "+t.device:"");
     return '<div class="temp-row" title="'+esc(t.detail||((t.label||"")+" · "+src))+'"><span class="temp-bar '+cl+'"></span><div class="temp-main"><div class="temp-name">'+esc(tempRole(t))+' <small>'+esc(t.label||"")+'</small></div><div class="temp-src">'+esc(src)+'</div></div><span class="temp-val '+cl+'">'+tv.toFixed(1)+'°C</span></div>';
-  }).join(""):'<div class="empty">未发现温度传感器</div>');
+  }).join(""):'<div class="empty">'+esc(T("未发现温度传感器"))+'</div>');
   const cts=data.containers||[];
-  $("ctSub").textContent=cts.filter(x=>x.state==="running").length+" 运行 / "+cts.length+" 总计";
+  $("ctSub").textContent=T("{run} 运行 / {total} 总计",{run:cts.filter(x=>x.state==="running").length,total:cts.length});
   setHTML("containers",cts.length?cts.map(x=>{
     const ok=x.state==="running"; const cls=ok?"ok":(x.state==="restarting"?"warn":"bad");
     const nm=esc(x.name);
     const acts=ok
-      ? '<button class="act" type="button" data-target="docker" data-name="'+nm+'" data-action="restart">重启</button><button class="act danger" type="button" data-target="docker" data-name="'+nm+'" data-action="stop">停止</button>'
-      : '<button class="act primary" type="button" data-target="docker" data-name="'+nm+'" data-action="start">启动</button>';
-    return '<div class="ops-row"><span class="badge '+cls+'"><i></i>'+esc(x.state||"unknown")+'</span><span class="nm" title="'+nm+'">'+nm+'<div class="sub">'+esc(x.image)+'</div></span><span class="act-group">'+acts+'</span></div>';
-  }).join(""):'<div class="empty">没有容器</div>');
+      ? '<button class="act" type="button" data-target="docker" data-name="'+nm+'" data-action="restart">'+esc(T("重启"))+'</button><button class="act danger" type="button" data-target="docker" data-name="'+nm+'" data-action="stop">'+esc(T("停止"))+'</button>'
+      : '<button class="act primary" type="button" data-target="docker" data-name="'+nm+'" data-action="start">'+esc(T("启动"))+'</button>';
+    return '<div class="ops-row"><span class="badge '+cls+'"><i></i>'+esc(x.state||"unknown")+'</span><span class="nm no-i18n" title="'+nm+'">'+nm+'<div class="sub">'+esc(x.image)+'</div></span><span class="act-group">'+acts+'</span></div>';
+  }).join(""):'<div class="empty">'+esc(T("没有容器"))+'</div>');
   const vms=data.vms||[];
-  $("vmSub").textContent=vms.length+" 台实例";
+  $("vmSub").textContent=T("{n} 台实例",{n:vms.length});
   setHTML("vms",vms.length?vms.map(x=>{
     const ok=/running/i.test(x.state);
     const nm=esc(x.name);
     const acts=ok
-      ? '<button class="act" type="button" data-target="vm" data-name="'+nm+'" data-action="reboot">重启</button><button class="act" type="button" data-target="vm" data-name="'+nm+'" data-action="shutdown">关机</button><button class="act danger" type="button" data-target="vm" data-name="'+nm+'" data-action="destroy" title="强制断电（相当于拔电源）">断电</button>'
-      : '<button class="act primary" type="button" data-target="vm" data-name="'+nm+'" data-action="start">启动</button>';
-    return '<div class="ops-row"><span class="badge '+(ok?"ok":"bad")+'"><i></i>'+esc(x.state)+'</span><span class="nm" title="'+nm+'">'+nm+'<div class="sub">Domain ID '+esc(x.id)+'</div></span><span class="act-group">'+acts+'</span></div>';
-  }).join(""):'<div class="empty">没有虚拟机</div>');
+      ? '<button class="act" type="button" data-target="vm" data-name="'+nm+'" data-action="reboot">'+esc(T("重启"))+'</button><button class="act" type="button" data-target="vm" data-name="'+nm+'" data-action="shutdown">'+esc(T("关机"))+'</button><button class="act danger" type="button" data-target="vm" data-name="'+nm+'" data-action="destroy" title="'+esc(T("强制断电（相当于拔电源）"))+'">'+esc(T("断电"))+'</button>'
+      : '<button class="act primary" type="button" data-target="vm" data-name="'+nm+'" data-action="start">'+esc(T("启动"))+'</button>';
+    return '<div class="ops-row"><span class="badge '+(ok?"ok":"bad")+'"><i></i>'+esc(x.state)+'</span><span class="nm no-i18n" title="'+nm+'">'+nm+'<div class="sub">Domain ID '+esc(x.id)+'</div></span><span class="act-group">'+acts+'</span></div>';
+  }).join(""):'<div class="empty">'+esc(T("没有虚拟机"))+'</div>');
   const svcs=data.services||[];
-  $("svcSub").textContent=svcs.filter(x=>x.ok).length+" 正常 / "+svcs.length+" 服务";
-  setHTML("services",svcs.length?svcs.map(x=>'<div class="ops-row"><span class="badge '+(x.ok?"ok":"bad")+'"><i></i>'+esc(x.state)+'</span><span class="nm" title="'+esc(x.name)+'">'+esc(x.name)+'</span></div>').join(""):'<div class="empty">没有服务数据</div>');
+  $("svcSub").textContent=T("{ok} 正常 / {total} 服务",{ok:svcs.filter(x=>x.ok).length,total:svcs.length});
+  setHTML("services",svcs.length?svcs.map(x=>'<div class="ops-row"><span class="badge '+(x.ok?"ok":"bad")+'"><i></i>'+esc(x.state)+'</span><span class="nm no-i18n" title="'+esc(x.name)+'">'+esc(x.name)+'</span></div>').join(""):'<div class="empty">'+esc(T("没有服务数据"))+'</div>');
   const ps=data.processes||[];
   setHTML("procs",ps.length?ps.map(p=>{
     const total=(p.cpu_total!=null)?Number(p.cpu_total):Number(p.cpu)/Math.max(1,(navigator.hardwareConcurrency||1));
     const corePct=Number(p.cpu).toFixed(1);
-    const tip=corePct+"% × 1 核 = "+total.toFixed(1)+"% 整机";
-    return '<tr><td class="mono">'+esc(p.pid)+'</td><td>'+esc(p.user)+'</td><td class="proc-name" title="'+esc(p.name)+'">'+esc(p.name)+'</td><td class="num" title="'+esc(tip)+'" style="color:'+(total>=25?"var(--bad)":total>=10?"var(--warn)":"var(--text)")+'">'+total.toFixed(1)+'</td><td class="num">'+Number(p.mem).toFixed(1)+'</td><td class="num">'+fmtBytes(p.rss)+'</td></tr>';
-  }).join(""):'<tr><td colspan="6" class="empty">没有进程数据</td></tr>');
+    const tip=T("{core}% × 1 核 = {total}% 整机",{core:corePct,total:total.toFixed(1)});
+    return '<tr><td class="mono no-i18n">'+esc(p.pid)+'</td><td class="no-i18n">'+esc(p.user)+'</td><td class="proc-name no-i18n" title="'+esc(p.name)+'">'+esc(p.name)+'</td><td class="num" title="'+esc(tip)+'" style="color:'+(total>=25?"var(--bad)":total>=10?"var(--warn)":"var(--text)")+'">'+total.toFixed(1)+'</td><td class="num">'+Number(p.mem).toFixed(1)+'</td><td class="num">'+fmtBytes(p.rss)+'</td></tr>';
+  }).join(""):'<tr><td colspan="6" class="empty">'+esc(T("没有进程数据"))+'</td></tr>');
   drawAllCharts();
 }
 
@@ -1158,7 +1212,7 @@ function initTerm(){
     scrollback:5000,
     theme:{
       background:"#0b0e12",foreground:"#d7dde8",cursor:"#d7dde8",cursorAccent:"#0b0e12",
-      selectionBackground:"rgba(91,141,239,.30)",
+      selectionBackground:"rgba(255,107,69,.30)",
       black:"#1b2029",red:"#e06c75",green:"#98c379",yellow:"#e5c07b",blue:"#61afef",magenta:"#c678dd",cyan:"#56b6c2",white:"#d7dde8",
       brightBlack:"#5c6370",brightRed:"#e06c75",brightGreen:"#98c379",brightYellow:"#e5c07b",brightBlue:"#61afef",brightMagenta:"#c678dd",brightCyan:"#56b6c2",brightWhite:"#ffffff"
     }
@@ -1246,6 +1300,7 @@ $("termClear").addEventListener("click",()=>{ if(term) try{ term.clear(); }catch
 termOverlay.addEventListener("mousedown",ev=>{ if(ev.target===termOverlay) closeTerminal(); });
 document.addEventListener("keydown",ev=>{ if(ev.key==="Escape"&&termOverlay.classList.contains("open")) closeTerminal(); });
 window.addEventListener("resize",()=>{ if(termOverlay.classList.contains("open")) fitTerm(); });
+window.addEventListener("ayane:lang",()=>{ try{ if(typeof fetchData==="function" && !paused) fetchData(); }catch(e){} });
 })();
 </script>
 <script src="/static/ops.js?v=20261226b"></script>

@@ -42,6 +42,9 @@ Docker / libvirt 虚拟机启停、海外 IP 拦截（nftables）与数据库备
 - **磁盘网络**：磁盘/块设备/网卡/监听端口（端口搜索）信息
 - **自动纠错**：失败 systemd 单元、磁盘占用、可用内存等自检项，支持一键修复（reset-failed / 重启、apt clean、释放页缓存等）
 - **网页 SSH 终端**：右上角「SSH 控制台」，WebSocket + PTY 直连本机 shell，一次性短期令牌鉴权
+- **FRP 穿透（frpc）**：在线编辑 / 上传 `frpc.toml` 配置文件（保存前用 `frpc verify` 校验，自动备份上一版为 `.bak`），
+  一键启动 / 停止 / 重启 frpc 并查看运行状态（PID、启动时间、运行时长、版本）与运行日志；frpc 以独立会话在后台运行，
+  面板重启后按状态文件自动接管。路径由 `frpc_bin` / `frpc_config` / `frpc_log` 配置
 
 ## 运行要求
 
@@ -49,7 +52,8 @@ Docker / libvirt 虚拟机启停、海外 IP 拦截（nftables）与数据库备
 - Python **3.10+**（在 3.14 上开发和测试）
 - 建议以 `root` 运行（读取 `/proc`、systemd、nftables、SMART、启停服务、以 root 管理文件等都需要权限）
 - 可选外部命令（用到对应功能时才需要）：`nft`（海外拦截）、`smartctl`（硬盘温度，来自 smartmontools）、
-  `docker`、`virsh`（libvirt）、`aria2c`（磁力/种子/HTTP 下载）、`amuled` + `amulecmd`（ed2k）、`apt-get`（更新）
+  `docker`、`virsh`（libvirt）、`aria2c`（磁力/种子/HTTP 下载）、`amuled` + `amulecmd`（ed2k）、`apt-get`（更新）、
+  `frpc`（FRP 穿透，默认 `/usr/local/bin/frpc`）
 - 前端依赖已随仓库内置：`static/xterm.js`、`static/addon-fit.js`、`static/xterm.css`（xterm.js，MIT）
 
 ## 快速开始
@@ -94,6 +98,9 @@ sudo systemctl enable --now ayane-host-monitor
 | `backup_base` | `/var/backups/ayane-db` | 数据库备份输出目录 |
 | `backup_script` | `/usr/local/sbin/ayane-db-backup.py` | 外部备份脚本路径 |
 | `backup_log` | `/var/log/ayane-db-backup.log` | 备份日志路径 |
+| `frpc_bin` | `/usr/local/bin/frpc` | FRP 客户端可执行文件路径 |
+| `frpc_config` | `/etc/ayane-frpc/frpc.toml` | frpc 配置文件路径（面板内编辑/上传；保存时自动备份为 `.bak`，权限 600） |
+| `frpc_log` | `/var/log/ayane-frpc.log` | frpc 运行日志路径（stdout/stderr 追加写入） |
 
 ### 数据库备份面板约定（可选）
 
@@ -133,9 +140,9 @@ node tests/cdp_ui_test.mjs http://127.0.0.1:18099
 ```
 monitor.py            入口与主 HTTP 服务：采样、总览快照、静态文件、Basic 认证、WebSocket 终端
 ops.py                扩展能力：文件管理（含分片上传/流式下载/zip 流/链接下载）、用户、SSH、海外拦截、
-                      服务、日志、更新、系统信息、自动纠错、数据库备份面板
+                      服务、日志、更新、系统信息、自动纠错、数据库备份面板、FRP 客户端（frpc）管理
 index.html            单页前端（内联样式 + 总览脚本）
-static/ops.js         扩展面板前端（文件管理双栏传输、用户、SSH、拦截、服务、日志、更新、备份、纠错）
+static/ops.js         扩展面板前端（文件管理双栏传输、用户、SSH、拦截、服务、日志、更新、备份、FRP、纠错）
 static/xterm*.js/css  网页终端用 xterm.js 及 addon-fit（MIT）
 config.example.json   配置样例
 deploy/               systemd 单元示例

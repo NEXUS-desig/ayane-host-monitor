@@ -34,6 +34,10 @@ STATIC_FILES = {
     "/static/xterm.css": ("xterm.css", "text/css; charset=utf-8"),
     "/static/addon-fit.js": ("addon-fit.js", "application/javascript; charset=utf-8"),
     "/static/ops.js": ("ops.js", "application/javascript; charset=utf-8"),
+    "/static/ayane-ui.css": ("ayane-ui.css", "text/css; charset=utf-8"),
+    "/static/ayane-theme.css": ("ayane-theme.css", "text/css; charset=utf-8"),
+    "/static/ayane-i18n.js": ("ayane-i18n.js", "application/javascript; charset=utf-8"),
+    "/static/ayane-i18n-data.js": ("ayane-i18n-data.js", "application/javascript; charset=utf-8"),
 }
 TERM_TOKENS = {}
 TERM_LOCK = threading.Lock()

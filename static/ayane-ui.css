@@ -1,0 +1,123 @@
+/* AYANE 统一 UI 基础层 — 与总站一致的设计令牌与三语切换控件
+   用法：在站点样式之后引入本文件：
+   <link rel="stylesheet" href="/ayane-ui.css">
+   再在站点自有样式里用站点选择器覆盖颜色/布局即可。 */
+
+:root {
+  --ayane-sans: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --ayane-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --ayane-ink: #0b0b0c;
+  --ayane-ink-2: #121214;
+  --ayane-ink-3: #17171a;
+  --ayane-paper: #f2eee5;
+  --ayane-paper-2: #fbf8f2;
+  --ayane-paper-3: #eae4d8;
+  --ayane-line-dark: rgba(244, 240, 232, .11);
+  --ayane-line-dark-strong: rgba(244, 240, 232, .22);
+  --ayane-line-light: rgba(23, 22, 20, .13);
+  --ayane-line-light-strong: rgba(23, 22, 20, .28);
+  --ayane-text-dark: #f3efe6;
+  --ayane-text-dark-2: #c8c2b7;
+  --ayane-muted-dark: #8f897f;
+  --ayane-text-light: #171614;
+  --ayane-text-light-2: #3c3832;
+  --ayane-muted-light: #6d675d;
+  --ayane-accent: #ff6b45;
+  --ayane-accent-text-dark: #ff6b45;
+  --ayane-accent-text-light: #a53a14;
+  --ayane-accent-fill-light: #b03a17;
+  --ayane-accent-ink: #1a0d08;
+  --ayane-accent-soft-dark: rgba(255, 107, 69, .12);
+  --ayane-accent-soft-light: rgba(208, 73, 31, .1);
+  --ayane-ok-dark: #59d499;
+  --ayane-ok-light: #187a4e;
+  --ayane-radius: 16px;
+  --ayane-radius-sm: 10px;
+  --ayane-ease: cubic-bezier(.22, .7, .2, 1);
+}
+
+/* ---- 三语切换控件（ayane-i18n.js 自动注入） ---- */
+.ayane-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid rgba(128, 128, 128, .32);
+  border-radius: 999px;
+  background: rgba(18, 18, 20, .72);
+  color: #c8c2b7;
+  font-family: var(--ayane-mono);
+  line-height: 1;
+  vertical-align: middle;
+  backdrop-filter: saturate(140%) blur(12px);
+  -webkit-backdrop-filter: saturate(140%) blur(12px);
+}
+.ayane-lang--float {
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  z-index: 9999;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, .28);
+}
+.ayane-lang button {
+  height: 28px;
+  min-width: 34px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background .2s var(--ayane-ease), color .2s var(--ayane-ease), opacity .2s var(--ayane-ease);
+  opacity: .66;
+}
+.ayane-lang button:hover { opacity: 1; color: #f3efe6; }
+.ayane-lang button[aria-pressed="true"] {
+  background: #f3efe6;
+  color: #0b0b0c;
+  font-weight: 600;
+  opacity: 1;
+}
+.ayane-lang button:focus-visible { outline: 2px solid var(--ayane-accent); outline-offset: 2px; }
+
+html[data-theme="light"] .ayane-lang,
+html[data-theme="paper"] .ayane-lang,
+html[data-theme="day"] .ayane-lang,
+body.ayane-light .ayane-lang {
+  background: rgba(251, 248, 242, .9);
+  border-color: var(--ayane-line-light-strong);
+  color: #3c3832;
+}
+html[data-theme="light"] .ayane-lang button:hover,
+html[data-theme="paper"] .ayane-lang button:hover,
+html[data-theme="day"] .ayane-lang button:hover,
+body.ayane-light .ayane-lang button:hover { color: #171614; }
+html[data-theme="light"] .ayane-lang button[aria-pressed="true"],
+html[data-theme="paper"] .ayane-lang button[aria-pressed="true"],
+html[data-theme="day"] .ayane-lang button[aria-pressed="true"],
+body.ayane-light .ayane-lang button[aria-pressed="true"] {
+  background: #171614;
+  color: #fbf8f2;
+}
+
+@media (prefers-color-scheme: light) {
+  html:not([data-theme]) .ayane-lang {
+    background: rgba(251, 248, 242, .9);
+    border-color: var(--ayane-line-light-strong);
+    color: #3c3832;
+  }
+  html:not([data-theme]) .ayane-lang button:hover { color: #171614; }
+  html:not([data-theme]) .ayane-lang button[aria-pressed="true"] { background: #171614; color: #fbf8f2; }
+}
+
+@media (max-width: 760px) {
+  .ayane-lang { padding: 2px; }
+  .ayane-lang button { height: 36px; min-width: 40px; font-size: 12px; }
+  .ayane-lang--float { top: 10px; right: 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ayane-lang button { transition: none; }
+}

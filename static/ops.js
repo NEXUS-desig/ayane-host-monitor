@@ -3,6 +3,7 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const T = (zh, vars) => { try { return window.AyaneI18n ? window.AyaneI18n.t(zh, vars) : zh; } catch (e) { return zh; } };
   const fmtSize = (n) => {
     n = Number(n) || 0;
     if (n < 1024) return n + " B";
@@ -64,7 +65,7 @@
   loaders.files = () => { fmLoad(fmCurrent || "/"); fmTaskResume(); };
   async function fmLoad(path) {
     const j = await api("/api/files/list?path=" + encodeURIComponent(path || "/"));
-    if (!j.ok) { toast(j.error || "读取目录失败", false); return; }
+    if (!j.ok) { toast(j.error || T("读取目录失败"), false); return; }
     fmSearchMode = false;
     fmCurrent = j.path;
     $("fmPath").textContent = j.path;
@@ -75,19 +76,19 @@
     const rows = j.entries.map((e) => {
       const icon = e.type === "dir" ? "📁" : e.type === "link" ? "🔗" : "📄";
       const nameHtml = e.type === "dir"
-        ? '<a href="#" class="fm-link" data-dir="' + esc(e.path) + '">' + icon + " " + esc(e.name) + "</a>"
-        : '<span class="fm-name">' + icon + " " + esc(e.name) + "</span>";
+        ? '<a href="#" class="fm-link no-i18n" data-dir="' + esc(e.path) + '">' + icon + " " + esc(e.name) + "</a>"
+        : '<span class="fm-name no-i18n">' + icon + " " + esc(e.name) + "</span>";
       const acts = [];
-      if (e.type === "dir") acts.push('<a class="act" href="/api/files/download-dir?path=' + encodeURIComponent(e.path) + '">打包下载</a>');
-      if (e.type === "file") acts.push('<button class="act" type="button" data-fm="edit" data-path="' + esc(e.path) + '">编辑</button>');
-      if (e.type === "file") acts.push('<a class="act" href="/api/files/download?path=' + encodeURIComponent(e.path) + '">下载</a>');
-      acts.push('<button class="act" type="button" data-fm="rename" data-path="' + esc(e.path) + '">重命名</button>');
-      acts.push('<button class="act danger" type="button" data-fm="delete" data-path="' + esc(e.path) + '">删除</button>');
+      if (e.type === "dir") acts.push('<a class="act" href="/api/files/download-dir?path=' + encodeURIComponent(e.path) + '">' + esc(T("打包下载")) + '</a>');
+      if (e.type === "file") acts.push('<button class="act" type="button" data-fm="edit" data-path="' + esc(e.path) + '">' + esc(T("编辑")) + '</button>');
+      if (e.type === "file") acts.push('<a class="act" href="/api/files/download?path=' + encodeURIComponent(e.path) + '">' + esc(T("下载")) + '</a>');
+      acts.push('<button class="act" type="button" data-fm="rename" data-path="' + esc(e.path) + '">' + esc(T("重命名")) + '</button>');
+      acts.push('<button class="act danger" type="button" data-fm="delete" data-path="' + esc(e.path) + '">' + esc(T("删除")) + '</button>');
       return "<tr><td>" + nameHtml + "</td><td class=\"num\">" + (e.type === "dir" ? "—" : fmtSize(e.size)) +
-        "</td><td>" + esc(e.mtime) + "</td><td class=\"mono\">" + esc(e.mode) + "</td><td>" + esc(e.owner) +
+        "</td><td class=\"no-i18n\">" + esc(e.mtime) + "</td><td class=\"mono no-i18n\">" + esc(e.mode) + "</td><td class=\"no-i18n\">" + esc(e.owner) +
         '</td><td class="num"><span class="fm-actions">' + acts.join("") + "</span></td></tr>";
     }).join("");
-    $("fmList").innerHTML = rows || '<tr><td colspan="6"><div class="empty">空目录</div></td></tr>';
+    $("fmList").innerHTML = rows || '<tr><td colspan="6"><div class="empty">' + esc(T("空目录")) + '</div></td></tr>';
   }
   document.addEventListener("click", async (ev) => {
     const a = ev.target && ev.target.closest ? ev.target.closest("a.fm-link") : null;
@@ -97,23 +98,23 @@
     const p = b.dataset.path;
     if (b.dataset.fm === "edit") {
       const j = await api("/api/files/read?path=" + encodeURIComponent(p));
-      if (!j.ok) { toast(j.error || "读取失败", false); return; }
-      if (j.binary) { toast("二进制文件无法在线编辑，请下载后修改", false); return; }
+      if (!j.ok) { toast(j.error || T("读取失败"), false); return; }
+      if (j.binary) { toast(T("二进制文件无法在线编辑，请下载后修改"), false); return; }
       $("fmEditorPanel").hidden = false;
       $("fmEditPath").textContent = p;
       $("fmEditor").value = j.content;
-      $("fmEditHint").textContent = "大小 " + fmtSize(j.size) + " · 修改于 " + j.mtime;
+      $("fmEditHint").textContent = T("大小 {size} · 修改于 {mtime}", { size: fmtSize(j.size), mtime: j.mtime });
       $("fmEditorPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
     } else if (b.dataset.fm === "delete") {
-      if (!(await uiConfirm("确定删除「" + p + "」？目录会连同其中内容一起删除，不可恢复。", { okText: "删除" }))) return;
+      if (!(await uiConfirm(T("确定删除「{path}」？目录会连同其中内容一起删除，不可恢复。", { path: p }), { okText: T("删除") }))) return;
       const r = await post("/api/files/delete", { path: p });
-      toast(r.message || r.error || (r.ok ? "已删除" : "删除失败"), r.ok);
+      toast(r.message || r.error || T(r.ok ? "已删除" : "删除失败"), r.ok);
       if (r.ok) fmLoad(fmCurrent);
     } else if (b.dataset.fm === "rename") {
-      const nn = prompt("新路径：", p);
+      const nn = prompt(T("新路径："), p);
       if (!nn || nn === p) return;
       const r = await post("/api/files/rename", { path: p, new_path: nn });
-      toast(r.message || r.error || (r.ok ? "已重命名" : "重命名失败"), r.ok);
+      toast(r.message || r.error || T(r.ok ? "已重命名" : "重命名失败"), r.ok);
       if (r.ok) fmLoad(fmCurrent);
     }
   });
@@ -126,29 +127,29 @@
     const q = (($("fmSearchQ") && $("fmSearchQ").value) || "").trim();
     if (!q) { fmLoad(fmCurrent); return; }
     const btn = $("fmSearchGo");
-    busy(btn, true, "搜索中…");
+    busy(btn, true, T("搜索中…"));
     try {
       const j = await api("/api/files/search?path=" + encodeURIComponent(fmCurrent) + "&q=" + encodeURIComponent(q));
-      if (!j.ok) { toast(j.error || "搜索失败", false); return; }
+      if (!j.ok) { toast(j.error || T("搜索失败"), false); return; }
       fmSearchMode = true;
-      $("fmPath").textContent = j.path + " · 搜索「" + q + "」 · " + j.count + " 个结果" + (j.truncated ? "（已截断）" : "");
+      $("fmPath").textContent = T("{path} · 搜索「{q}」 · {n} 个结果{suffix}", { path: j.path, q: q, n: j.count, suffix: j.truncated ? T("（已截断）") : "" });
       const rows = j.results.map((e) => {
         const icon = e.type === "dir" ? "📁" : e.type === "link" ? "🔗" : "📄";
         const nameHtml = e.type === "dir"
-          ? '<a href="#" class="fm-link" data-dir="' + esc(e.path) + '">' + icon + " " + esc(e.name) + "</a>"
-          : '<span class="fm-name">' + icon + " " + esc(e.name) + "</span>";
-        const relHtml = '<div style="color:var(--muted);font-family:var(--mono);font-size:10.5px;white-space:normal;word-break:break-all">' + esc(e.rel) + "</div>";
+          ? '<a href="#" class="fm-link no-i18n" data-dir="' + esc(e.path) + '">' + icon + " " + esc(e.name) + "</a>"
+          : '<span class="fm-name no-i18n">' + icon + " " + esc(e.name) + "</span>";
+        const relHtml = '<div class="no-i18n" style="color:var(--muted);font-family:var(--mono);font-size:10.5px;white-space:normal;word-break:break-all">' + esc(e.rel) + "</div>";
         const acts = [];
-        if (e.type === "dir") acts.push('<a class="act" href="/api/files/download-dir?path=' + encodeURIComponent(e.path) + '">打包下载</a>');
-        if (e.type === "file") acts.push('<button class="act" type="button" data-fm="edit" data-path="' + esc(e.path) + '">编辑</button>');
-        if (e.type === "file") acts.push('<a class="act" href="/api/files/download?path=' + encodeURIComponent(e.path) + '">下载</a>');
-        acts.push('<button class="act" type="button" data-fm="rename" data-path="' + esc(e.path) + '">重命名</button>');
-        acts.push('<button class="act danger" type="button" data-fm="delete" data-path="' + esc(e.path) + '">删除</button>');
+        if (e.type === "dir") acts.push('<a class="act" href="/api/files/download-dir?path=' + encodeURIComponent(e.path) + '">' + esc(T("打包下载")) + '</a>');
+        if (e.type === "file") acts.push('<button class="act" type="button" data-fm="edit" data-path="' + esc(e.path) + '">' + esc(T("编辑")) + '</button>');
+        if (e.type === "file") acts.push('<a class="act" href="/api/files/download?path=' + encodeURIComponent(e.path) + '">' + esc(T("下载")) + '</a>');
+        acts.push('<button class="act" type="button" data-fm="rename" data-path="' + esc(e.path) + '">' + esc(T("重命名")) + '</button>');
+        acts.push('<button class="act danger" type="button" data-fm="delete" data-path="' + esc(e.path) + '">' + esc(T("删除")) + '</button>');
         return "<tr><td>" + nameHtml + relHtml + "</td><td class=\"num\">" + (e.type === "dir" ? "—" : fmtSize(e.size)) +
-          "</td><td>" + esc(e.mtime) + "</td><td class=\"mono\">" + esc(e.mode) + "</td><td>" + esc(e.owner) +
+          "</td><td class=\"no-i18n\">" + esc(e.mtime) + "</td><td class=\"mono no-i18n\">" + esc(e.mode) + "</td><td class=\"no-i18n\">" + esc(e.owner) +
           '</td><td class="num"><span class="fm-actions">' + acts.join("") + "</span></td></tr>";
       }).join("");
-      $("fmList").innerHTML = rows || '<tr><td colspan="6"><div class="empty">没有匹配的文件或目录</div></td></tr>';
+      $("fmList").innerHTML = rows || '<tr><td colspan="6"><div class="empty">' + esc(T("没有匹配的文件或目录")) + '</div></td></tr>';
     } finally {
       busy(btn, false);
     }
@@ -172,14 +173,14 @@
     if (/^magnet:/i.test(u)) {
       const m = /[?&]dn=([^&]+)/.exec(u);
       if (m) { try { return decodeURIComponent(m[1].replace(/\+/g, " ")); } catch (e) { return m[1]; } }
-      return "磁力任务";
+      return T("磁力任务");
     }
     if (/^ed2k:\/\/\|file\|/i.test(u)) {
       const parts = u.split("|");
       if (parts[2]) { try { return decodeURIComponent(parts[2]); } catch (e) { return parts[2]; } }
-      return "电驴任务";
+      return T("电驴任务");
     }
-    if (/^thunder:/i.test(u)) return "迅雷任务";
+    if (/^thunder:/i.test(u)) return T("迅雷任务");
     try {
       const clean = u.split("?")[0].split("#")[0];
       const b = clean.substring(clean.lastIndexOf("/") + 1);
@@ -187,21 +188,21 @@
     } catch (e) { return u; }
   }
   function fmTaskProgressLine(t) {
-    let s = t.message || "正在下载…";
-    if (t.done_bytes) s += " · 已下载 " + fmtSize(t.done_bytes) + (t.total_bytes ? " / " + fmtSize(t.total_bytes) : "");
+    let s = t.message || T("正在下载…");
+    if (t.done_bytes) s += T(" · 已下载 {done}{tot}", { done: fmtSize(t.done_bytes), tot: t.total_bytes ? " / " + fmtSize(t.total_bytes) : "" });
     if (t.speed) s += " · " + t.speed;
-    if (t.eta) s += " · 剩余 " + t.eta;
+    if (t.eta) s += T(" · 剩余 {eta}", { eta: t.eta });
     if (t.source) s += " · " + t.source;
     return s;
   }
   function fmTaskCard(t) {
     const title = fmTaskTitle(t);
-    const kind = t.kind || "链接";
+    const kind = T(t.kind || "链接");
     const started = t.started_at ? fmTaskTime(t.started_at) : "";
     let badge, bar = "", cancelBtn = "";
     if (t.running) {
-      badge = '<span class="badge warn"><i></i>进行中</span>';
-      cancelBtn = '<button class="act fm-task-cancel" data-id="' + esc(t.id) + '" type="button">取消</button>';
+      badge = '<span class="badge warn"><i></i>' + esc(T("进行中")) + '</span>';
+      cancelBtn = '<button class="act fm-task-cancel" data-id="' + esc(t.id) + '" type="button">' + esc(T("取消")) + '</button>';
       let inner;
       if (t.percent != null) {
         const v = Math.max(2, Math.min(100, Number(t.percent) || 0));
@@ -211,29 +212,30 @@
       }
       bar = '<div class="upd-progress">' + inner + "</div>";
     } else if (t.ok) {
-      badge = '<span class="badge ok"><i></i>已完成</span>';
+      badge = '<span class="badge ok"><i></i>' + esc(T("已完成")) + '</span>';
     } else if (t.cancelled) {
-      badge = '<span class="badge"><i></i>已取消</span>';
+      badge = '<span class="badge"><i></i>' + esc(T("已取消")) + '</span>';
     } else {
-      badge = '<span class="badge bad"><i></i>失败</span>';
+      badge = '<span class="badge bad"><i></i>' + esc(T("失败")) + '</span>';
     }
     let extra = "";
     if (!t.running) {
-      let msg = t.message || (t.ok ? "下载完成" : "下载失败");
+      let msg = t.message || T(t.ok ? "下载完成" : "下载失败");
       if (t.finished_at && t.started_at) {
         const dur = Math.max(0, Math.round(Number(t.finished_at) - Number(t.started_at)));
-        msg += " · 用时 " + (dur >= 60 ? Math.floor(dur / 60) + " 分 " + (dur % 60) + " 秒" : dur + " 秒");
+        const durTxt = dur >= 60 ? T("{m} 分 {s} 秒", { m: Math.floor(dur / 60), s: dur % 60 }) : T("{s} 秒", { s: dur });
+        msg += T(" · 用时 {d}", { d: durTxt });
       }
       extra = '<div class="fm-task-msg">' + esc(msg) + "</div>";
     }
-    return '<div class="fm-task"><div class="fm-task-top"><span class="fm-task-name" title="' + esc(t.url || title) + '">' + esc(title) + "</span>" + badge + cancelBtn + "</div>" +
-      '<div class="fm-task-sub">' + esc(kind) + " · 保存到 " + esc(t.dir || "") + (started ? " · 开始于 " + esc(started) : "") + "</div>" + bar + extra + "</div>";
+    return '<div class="fm-task"><div class="fm-task-top"><span class="fm-task-name no-i18n" title="' + esc(t.url || title) + '">' + esc(title) + "</span>" + badge + cancelBtn + "</div>" +
+      '<div class="fm-task-sub">' + esc(kind) + esc(T(" · 保存到 {dir}", { dir: t.dir || "" })) + (started ? esc(T(" · 开始于 {t}", { t: started })) : "") + "</div>" + bar + extra + "</div>";
   }
   function fmTaskUpdateBtn(tasks) {
     const btn = $("fmTaskBtn");
     if (!btn) return;
     const n = tasks.filter((t) => t.running).length;
-    btn.textContent = n ? "下载任务 (" + n + ")" : "下载任务";
+    btn.textContent = n ? T("下载任务 ({n})", { n: n }) : T("下载任务");
   }
   function fmTaskRender(tasks) {
     const running = tasks.filter((t) => t.running);
@@ -247,8 +249,8 @@
     const box = $("fmTaskList");
     if (!box) return;
     if (!list.length) {
-      const txt = fmTaskTab === "running" ? "当前没有进行中的下载任务" : fmTaskTab === "done" ? "暂无已完成的下载" : "暂无失败的下载";
-      box.innerHTML = '<div class="fm-empty">' + txt + "</div>";
+      const txt = fmTaskTab === "running" ? T("当前没有进行中的下载任务") : fmTaskTab === "done" ? T("暂无已完成的下载") : T("暂无失败的下载");
+      box.innerHTML = '<div class="fm-empty">' + esc(txt) + "</div>";
       return;
     }
     box.innerHTML = list.map(fmTaskCard).join("");
@@ -263,7 +265,7 @@
     if (fmTaskPrevRunning > 0 && nowRunning === 0) {
       const last = tasks.find((t) => !t.running);
       if (last) {
-        const okMsg = last.ok ? (last.message || "下载完成") : (last.cancelled ? "已取消下载" : (last.message || "下载失败"));
+        const okMsg = last.ok ? (last.message || T("下载完成")) : (last.cancelled ? T("已取消下载") : (last.message || T("下载失败")));
         toast(okMsg, !!last.ok);
       }
       fmLoad(fmCurrent);
@@ -296,17 +298,17 @@
     const b = ev.target && ev.target.closest ? ev.target.closest(".fm-task-cancel") : null;
     if (!b) return;
     b.disabled = true;
-    b.textContent = "取消中…";
+    b.textContent = T("取消中…");
     let r;
     try {
       r = await post("/api/files/fetch/cancel", { id: Number(b.dataset.id) });
     } catch (e) {
-      toast("取消失败：" + e.message, false);
+      toast(T("取消失败：{msg}", { msg: e.message }), false);
       b.disabled = false;
-      b.textContent = "取消";
+      b.textContent = T("取消");
       return;
     }
-    toast(r.message || r.error || (r.ok ? "正在取消下载任务…" : "取消失败"), r.ok);
+    toast(r.message || r.error || T(r.ok ? "正在取消下载任务…" : "取消失败"), r.ok);
     fmTaskLoad();
   });
   bind("fmTaskClose", "click", fmTaskCloseModal);
@@ -324,43 +326,43 @@
   bind("fmFetchBtn", "click", async () => {
     const urlEl = $("fmFetchUrl");
     const url = ((urlEl && urlEl.value) || "").trim();
-    if (!url) { toast("请输入下载链接", false); return; }
+    if (!url) { toast(T("请输入下载链接"), false); return; }
     const btn = $("fmFetchBtn");
-    busy(btn, true, "开始下载…");
+    busy(btn, true, T("开始下载…"));
     let r;
     try {
       r = await post("/api/files/fetch", { path: fmCurrent, url: url });
     } catch (e) {
       busy(btn, false);
-      toast("下载失败：" + e.message, false);
+      toast(T("下载失败：{msg}", { msg: e.message }), false);
       return;
     }
     busy(btn, false);
-    if (!r.ok) { toast(r.error || "下载失败", false); return; }
+    if (!r.ok) { toast(r.error || T("下载失败"), false); return; }
     if (urlEl) urlEl.value = "";
     if (r.running && r.message) toast(r.message, true);
     fmTaskOpenModal("running");
   });
   bind("fmFetchUrl", "keydown", (e) => { if (e.key === "Enter") { const b = $("fmFetchBtn"); if (b) b.click(); } });
   bind("fmMkdir", "click", async () => {
-    const n = prompt("新目录路径：", fmCurrent.replace(/\/+$/, "") + "/新建目录");
+    const n = prompt(T("新目录路径："), fmCurrent.replace(/\/+$/, "") + "/" + T("新建目录"));
     if (!n) return;
     const r = await post("/api/files/mkdir", { path: n });
-    toast(r.message || r.error || (r.ok ? "已创建" : "创建失败"), r.ok);
+    toast(r.message || r.error || T(r.ok ? "已创建" : "创建失败"), r.ok);
     if (r.ok) fmLoad(fmCurrent);
   });
   bind("fmNewFile", "click", async () => {
-    const n = prompt("新文件路径：", fmCurrent.replace(/\/+$/, "") + "/新建文件.txt");
+    const n = prompt(T("新文件路径："), fmCurrent.replace(/\/+$/, "") + "/" + T("新建文件.txt"));
     if (!n) return;
     const r = await post("/api/files/newfile", { path: n });
-    toast(r.message || r.error || (r.ok ? "已创建" : "创建失败"), r.ok);
+    toast(r.message || r.error || T(r.ok ? "已创建" : "创建失败"), r.ok);
     if (r.ok) fmLoad(fmCurrent);
   });
   bind("fmSave", "click", async () => {
-    const btn = $("fmSave"); busy(btn, true, "保存中…");
+    const btn = $("fmSave"); busy(btn, true, T("保存中…"));
     const r = await post("/api/files/save", { path: $("fmEditPath").textContent, content: $("fmEditor").value });
     busy(btn, false);
-    toast(r.message || r.error || (r.ok ? "已保存" : "保存失败"), r.ok);
+    toast(r.message || r.error || T(r.ok ? "已保存" : "保存失败"), r.ok);
     if (r.ok) fmLoad(fmCurrent);
   });
   bind("fmCloseEdit", "click", () => { $("fmEditorPanel").hidden = true; });
@@ -375,9 +377,9 @@
 
   function fmtDur(sec) {
     sec = Math.max(0, Math.round(Number(sec) || 0));
-    if (sec < 60) return sec + " 秒";
-    if (sec < 3600) return Math.floor(sec / 60) + " 分 " + String(sec % 60).padStart(2, "0") + " 秒";
-    return Math.floor(sec / 3600) + " 小时 " + Math.floor((sec % 3600) / 60) + " 分";
+    if (sec < 60) return T("{s} 秒", { s: sec });
+    if (sec < 3600) return T("{m} 分 {s} 秒", { m: Math.floor(sec / 60), s: String(sec % 60).padStart(2, "0") });
+    return T("{h} 小时 {m} 分", { h: Math.floor(sec / 3600), m: Math.floor((sec % 3600) / 60) });
   }
   function lcJoinDir(base, sub) {
     const b = String(base || "/").replace(/\/+$/, "") || "/";
@@ -385,17 +387,17 @@
     return (b === "/" ? "" : b) + "/" + String(sub).replace(/^\/+/, "").replace(/\/+$/, "");
   }
   function lcTarget(it) { return lcJoinDir(it.rootDir, it.subDir); }
-  function lcStateLabel(st) { return { waiting: "等待", uploading: "上传中", paused: "已暂停", done: "已完成", failed: "失败" }[st] || st; }
+  function lcStateLabel(st) { return T({ waiting: "等待", uploading: "上传中", paused: "已暂停", done: "已完成", failed: "失败" }[st] || st); }
   function lcMetaInfo(it) {
     let pct = 0;
     if (it.total > 0) pct = Math.min(100, Math.floor(it.sent * 100 / it.total));
     else if (it.status === "done") pct = 100;
     let left = "";
-    if (it.status === "waiting") left = fmtSize(it.total) + " · 等待上传";
-    else if (it.status === "uploading") left = fmtSize(it.sent) + " / " + fmtSize(it.total) + (it.speed > 0 ? " · " + fmtSize(it.speed) + "/s" : "") + (it.eta > 0 ? " · 剩余 " + fmtDur(it.eta) : "");
-    else if (it.status === "paused") left = "已暂停 · " + fmtSize(it.sent) + " / " + fmtSize(it.total);
-    else if (it.status === "done") left = "已完成 · " + fmtSize(it.total);
-    else if (it.status === "failed") left = "失败 · " + fmtSize(it.sent) + " / " + fmtSize(it.total);
+    if (it.status === "waiting") left = T("{size} · 等待上传", { size: fmtSize(it.total) });
+    else if (it.status === "uploading") left = fmtSize(it.sent) + " / " + fmtSize(it.total) + (it.speed > 0 ? " · " + fmtSize(it.speed) + "/s" : "") + (it.eta > 0 ? T(" · 剩余 {eta}", { eta: fmtDur(it.eta) }) : "");
+    else if (it.status === "paused") left = T("已暂停 · {sent} / {total}", { sent: fmtSize(it.sent), total: fmtSize(it.total) });
+    else if (it.status === "done") left = T("已完成 · {size}", { size: fmtSize(it.total) });
+    else if (it.status === "failed") left = T("失败 · {sent} / {total}", { sent: fmtSize(it.sent), total: fmtSize(it.total) });
     return { pct: pct, left: left };
   }
   function lcRender() {
@@ -403,28 +405,28 @@
     if (!box) return;
     const n = lcItems.length;
     const sub = $("fmLcSub");
-    if (sub) sub.textContent = n ? (n + " 项 · " + fmtSize(lcItems.reduce((a, it) => a + it.total, 0))) : "0 项";
+    if (sub) sub.textContent = n ? T("{n} 项 · {size}", { n: n, size: fmtSize(lcItems.reduce((a, it) => a + it.total, 0)) }) : T("0 项");
     const empty = $("fmLcEmpty");
     if (empty) empty.style.display = n ? "none" : "";
     if (!n) { box.innerHTML = ""; return; }
     box.innerHTML = lcItems.map((it) => {
       const info = lcMetaInfo(it);
       const btns = [];
-      if (it.status === "waiting") btns.push('<button class="act" type="button" data-lc="start" data-id="' + it.id + '">上传</button>');
-      if (it.status === "uploading") btns.push('<button class="act" type="button" data-lc="pause" data-id="' + it.id + '">暂停</button>');
-      if (it.status === "paused" || it.status === "failed") btns.push('<button class="act" type="button" data-lc="resume" data-id="' + it.id + '">' + (it.status === "failed" ? "重试" : "继续") + "</button>");
-      if (it.status === "done") btns.push('<button class="act" type="button" data-lc="remove" data-id="' + it.id + '">移除</button>');
-      else btns.push('<button class="act danger" type="button" data-lc="cancel" data-id="' + it.id + '">' + (it.status === "uploading" || it.status === "paused" ? "取消" : "移除") + "</button>");
+      if (it.status === "waiting") btns.push('<button class="act" type="button" data-lc="start" data-id="' + it.id + '">' + esc(T("上传")) + '</button>');
+      if (it.status === "uploading") btns.push('<button class="act" type="button" data-lc="pause" data-id="' + it.id + '">' + esc(T("暂停")) + '</button>');
+      if (it.status === "paused" || it.status === "failed") btns.push('<button class="act" type="button" data-lc="resume" data-id="' + it.id + '">' + esc(T(it.status === "failed" ? "重试" : "继续")) + "</button>");
+      if (it.status === "done") btns.push('<button class="act" type="button" data-lc="remove" data-id="' + it.id + '">' + esc(T("移除")) + '</button>');
+      else btns.push('<button class="act danger" type="button" data-lc="cancel" data-id="' + it.id + '">' + esc(T(it.status === "uploading" || it.status === "paused" ? "取消" : "移除")) + "</button>");
       const ico = it.subDir ? "🗀" : "📄";
       return '<div class="fm-item is-' + esc(it.status) + '" id="lcRow-' + it.id + '" data-lc-id="' + it.id + '" draggable="' + (it.status === "uploading" ? "false" : "true") + '">' +
         '<div class="fm-item-top"><span class="fm-item-ico" aria-hidden="true">' + ico + "</span>" +
-        '<div class="fm-item-main"><div class="fm-item-name" title="' + esc(it.rel) + '">' + esc(it.name) + "</div>" +
-        '<div class="fm-item-rel" title="' + esc(lcTarget(it)) + '">' + esc(it.rel) + " → " + esc(lcTarget(it)) + "</div></div>" +
+        '<div class="fm-item-main"><div class="fm-item-name no-i18n" title="' + esc(it.rel) + '">' + esc(it.name) + "</div>" +
+        '<div class="fm-item-rel no-i18n" title="' + esc(lcTarget(it)) + '">' + esc(it.rel) + " → " + esc(lcTarget(it)) + "</div></div>" +
         '<span class="fm-item-state">' + esc(lcStateLabel(it.status)) + "</span>" +
         '<div class="fm-item-side">' + btns.join("") + "</div></div>" +
-        '<div class="fm-item-prog" role="progressbar" aria-label="上传进度 ' + esc(it.name) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + info.pct + '"><i style="width:' + info.pct + '%"></i></div>' +
+        '<div class="fm-item-prog" role="progressbar" aria-label="' + esc(T("上传进度 {name}", { name: it.name })) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + info.pct + '"><i style="width:' + info.pct + '%"></i></div>' +
         '<div class="fm-item-meta"><span class="fm-item-meta-l">' + esc(info.left) + '</span><span class="fm-item-pct">' + info.pct + "%</span></div>" +
-        (it.error ? '<div class="fm-item-err">' + esc(it.error) + "</div>" : "") +
+        (it.error ? '<div class="fm-item-err no-i18n">' + esc(it.error) + "</div>" : "") +
         "</div>";
     }).join("");
   }
@@ -482,8 +484,8 @@
         try { j = JSON.parse(x.responseText); } catch (e) { j = { ok: false, error: "HTTP " + x.status }; }
         resolve({ status: x.status, json: j || {} });
       };
-      x.onerror = () => reject(new Error("网络错误"));
-      x.onabort = () => reject(new Error("已取消"));
+      x.onerror = () => reject(new Error(T("网络错误")));
+      x.onabort = () => reject(new Error(T("已取消")));
       x.onloadend = () => { if (item && item.xhr === x) item.xhr = null; };
       if (item) item.xhr = x;
       x.send(blob);
@@ -491,7 +493,7 @@
   }
   function lcAfterDone(item) {
     lcRender();
-    toast("已上传 " + item.name + " → " + lcTarget(item), true);
+    toast(T("已上传 {name} → {target}", { name: item.name, target: lcTarget(item) }), true);
     if (!fmSearchMode && fmCurrent === lcTarget(item)) fmLoad(fmCurrent);
   }
   async function lcStart(item) {
@@ -509,13 +511,13 @@
       const dir = lcTarget(item);
       if (!lcEnsuredDirs.has(dir)) {
         const mr = await post("/api/files/mkdir", { path: dir });
-        if (!mr.ok && !/已存在/.test(mr.error || "")) throw new Error(mr.error || "创建目录失败");
+        if (!mr.ok && !/已存在/.test(mr.error || "")) throw new Error(mr.error || T("创建目录失败"));
         lcEnsuredDirs.add(dir);
       }
       if (item.cancelFlag) return;
       if (item.pausedFlag) { item.status = "paused"; item.speed = 0; lcRender(); return; }
       const init = await post("/api/files/upload/init", { dir: dir, name: item.name, size: item.total });
-      if (!init.ok) throw new Error(init.error || "初始化上传失败");
+      if (!init.ok) throw new Error(init.error || T("初始化上传失败"));
       item.uploadId = init.id || "";
       if (item.cancelFlag) { try { await post("/api/files/upload/cancel", { id: item.uploadId }); } catch (e) {} return; }
       if (init.done) {
@@ -545,7 +547,7 @@
           lcRender();
           continue;
         }
-        if (!j.ok) throw new Error(j.error || "分片上传失败");
+        if (!j.ok) throw new Error(j.error || T("分片上传失败"));
         offset = Number(j.offset !== undefined ? j.offset : end);
         item.sent = offset;
         if (j.done) { done = true; break; }
@@ -562,11 +564,11 @@
       if (item.cancelFlag) return;
       if (item.pausedFlag) { item.status = "paused"; item.speed = 0; lcRender(); return; }
       item.status = "failed";
-      item.error = (e && e.message) || "上传失败";
+      item.error = (e && e.message) || T("上传失败");
       item.speed = 0;
       item.eta = 0;
       lcRender();
-      toast("上传失败：" + item.name + "：" + item.error, false);
+      toast(T("上传失败：{name}：{err}", { name: item.name, err: item.error }), false);
     } finally {
       item.running = false;
       item.xhr = null;
@@ -661,7 +663,7 @@
   })();
   bind("fmLcUploadAll", "click", () => {
     const pend = lcItems.filter((it) => (it.status === "waiting" || it.status === "paused" || it.status === "failed") && !it.running);
-    if (!pend.length) { toast("没有等待上传的文件", false); return; }
+    if (!pend.length) { toast(T("没有等待上传的文件"), false); return; }
     pend.forEach((it) => { it.pausedFlag = false; it.error = ""; it.status = "waiting"; });
     lcRender();
     lcPump();
@@ -678,14 +680,14 @@
     ev.target.value = "";
     if (!fs.length) return;
     lcAddFiles(fs.map((f) => ({ file: f, rel: f.name })), { targetDir: fmCurrent, autoStart: false });
-    toast("已加入待上传队列：" + fs.length + " 个文件", true);
+    toast(T("已加入待上传队列：{n} 个文件", { n: fs.length }), true);
   });
   bind("fmLcPickDir", "change", (ev) => {
     const fs = Array.from(ev.target.files || []);
     ev.target.value = "";
     if (!fs.length) return;
     lcAddFiles(fs.map((f) => ({ file: f, rel: (f.webkitRelativePath || f.name).replace(/\\/g, "/") })), { targetDir: fmCurrent, autoStart: false });
-    toast("已加入待上传队列：" + fs.length + " 个文件", true);
+    toast(T("已加入待上传队列：{n} 个文件", { n: fs.length }), true);
   });
   bind("fmLcDrop", "click", () => { const p = $("fmLcPickFiles"); if (p) p.click(); });
   bind("fmLcDrop", "keydown", (ev) => {
@@ -767,7 +769,7 @@
           const id = ev.dataTransfer.getData("application/x-ayane-upload");
           const it = lcItems.find((x) => x.id === id);
           if (!it) return;
-          if (it.running) { toast("该文件正在上传中，先暂停再拖动", false); return; }
+          if (it.running) { toast(T("该文件正在上传中，先暂停再拖动"), false); return; }
           it.rootDir = fmCurrent || "/";
           it.sent = 0;
           it.error = "";
@@ -779,17 +781,17 @@
           it.uploadId = "";
           lcRender();
           lcPump();
-          toast("开始上传 " + it.name + " → " + lcTarget(it), true);
+          toast(T("开始上传 {name} → {target}", { name: it.name, target: lcTarget(it) }), true);
           return;
         }
         const files = await lcFilesFromDrop(ev.dataTransfer);
-        if (!files.length) { toast("没有可上传的文件", false); return; }
+        if (!files.length) { toast(T("没有可上传的文件"), false); return; }
         if (isServer) {
           lcAddFiles(files, { targetDir: fmCurrent, autoStart: true });
-          toast("开始上传 " + files.length + " 个文件 → " + fmCurrent, true);
+          toast(T("开始上传 {n} 个文件 → {dir}", { n: files.length, dir: fmCurrent }), true);
         } else {
           lcAddFiles(files, { targetDir: fmCurrent, autoStart: false });
-          toast("已加入待上传队列：" + files.length + " 个文件", true);
+          toast(T("已加入待上传队列：{n} 个文件", { n: files.length }), true);
         }
       });
     }
@@ -802,21 +804,21 @@
   loaders.users = () => usLoad();
   async function usLoad() {
     const j = await api("/api/users/list");
-    if (!j.ok) { toast(j.error || "读取用户失败", false); return; }
-    $("usSub").textContent = j.users.length + " 个账号";
+    if (!j.ok) { toast(j.error || T("读取用户失败"), false); return; }
+    $("usSub").textContent = T("{n} 个账号", { n: j.users.length });
     $("usList").innerHTML = j.users.map((u) => {
       const st = [];
-      st.push(u.locked ? '<span class="badge warn"><i></i>已锁定</span>' : '<span class="badge ok"><i></i>正常</span>');
+      st.push(u.locked ? '<span class="badge warn"><i></i>' + esc(T("已锁定")) + '</span>' : '<span class="badge ok"><i></i>' + esc(T("正常")) + '</span>');
       if (u.sudo) st.push('<span class="badge">sudo</span>');
       const acts = [];
-      acts.push('<button class="act" type="button" data-us="passwd" data-name="' + esc(u.name) + '">改密</button>');
+      acts.push('<button class="act" type="button" data-us="passwd" data-name="' + esc(u.name) + '">' + esc(T("改密")) + '</button>');
       if (!u.protected) {
-        acts.push('<button class="act" type="button" data-us="' + (u.locked ? "unlock" : "lock") + '" data-name="' + esc(u.name) + '">' + (u.locked ? "解锁" : "锁定") + "</button>");
-        acts.push('<button class="act danger" type="button" data-us="delete" data-name="' + esc(u.name) + '">删除</button>');
+        acts.push('<button class="act" type="button" data-us="' + (u.locked ? "unlock" : "lock") + '" data-name="' + esc(u.name) + '">' + esc(T(u.locked ? "解锁" : "锁定")) + "</button>");
+        acts.push('<button class="act danger" type="button" data-us="delete" data-name="' + esc(u.name) + '">' + esc(T("删除")) + '</button>');
       }
-      return "<tr><td><b>" + esc(u.name) + "</b>" + (u.protected ? ' <span class="badge">受保护</span>' : "") + '</td><td class="mono">' + u.uid +
-        "</td><td>" + esc(u.groups.join(", ")) + "</td><td class=\"mono\">" + esc(u.home) + '</td><td class="mono">' + esc(u.shell) +
-        "</td><td>" + st.join(" ") + "</td><td>" + esc(u.last_login || "—") + '</td><td class="num"><span class="fm-actions">' + acts.join("") + "</span></td></tr>";
+      return "<tr><td class=\"no-i18n\"><b>" + esc(u.name) + "</b>" + (u.protected ? ' <span class="badge">' + esc(T("受保护")) + '</span>' : "") + '</td><td class="mono">' + u.uid +
+        "</td><td class=\"no-i18n\">" + esc(u.groups.join(", ")) + "</td><td class=\"mono no-i18n\">" + esc(u.home) + '</td><td class="mono no-i18n">' + esc(u.shell) +
+        "</td><td>" + st.join(" ") + "</td><td class=\"no-i18n\">" + esc(u.last_login || "—") + '</td><td class="num"><span class="fm-actions">' + acts.join("") + "</span></td></tr>";
     }).join("");
   }
   document.addEventListener("click", async (ev) => {
@@ -824,30 +826,30 @@
     if (!b) return;
     const name = b.dataset.name, act = b.dataset.us;
     if (act === "passwd") {
-      const pw = prompt("为 " + name + " 设置新密码（6 位以上）：");
+      const pw = prompt(T("为 {name} 设置新密码（6 位以上）：", { name: name }));
       if (!pw) return;
       const r = await post("/api/users/passwd", { username: name, password: pw });
-      toast(r.message || r.error || (r.ok ? "已修改" : "修改失败"), r.ok);
+      toast(r.message || r.error || T(r.ok ? "已修改" : "修改失败"), r.ok);
     } else if (act === "lock" || act === "unlock") {
       const r = await post("/api/users/lock", { username: name, lock: act === "lock" });
-      toast(r.message || r.error || (r.ok ? "已执行" : "操作失败"), r.ok);
+      toast(r.message || r.error || T(r.ok ? "已执行" : "操作失败"), r.ok);
       usLoad();
     } else if (act === "delete") {
-      if (!(await uiConfirm("确定删除用户「" + name + "」？", { okText: "删除用户" }))) return;
-      const rm = await uiConfirm("是否同时删除该用户的家目录？\n选择「删除家目录」= 一并删除；选择「保留家目录」= 只删账号。", { okText: "删除家目录", cancelText: "保留家目录" });
+      if (!(await uiConfirm(T("确定删除用户「{name}」？", { name: name }), { okText: T("删除用户") }))) return;
+      const rm = await uiConfirm(T("是否同时删除该用户的家目录？") + "\n" + T("选择「删除家目录」= 一并删除；选择「保留家目录」= 只删账号。"), { okText: T("删除家目录"), cancelText: T("保留家目录") });
       const r = await post("/api/users/delete", { username: name, remove_home: rm });
-      toast(r.message || r.error || (r.ok ? "已删除" : "删除失败"), r.ok);
+      toast(r.message || r.error || T(r.ok ? "已删除" : "删除失败"), r.ok);
       usLoad();
     }
   });
   bind("usAdd", "click", async () => {
     const btn = $("usAdd");
     const username = $("usName").value.trim(), password = $("usPass").value, sudo = $("usSudo").checked;
-    if (!username || !password) { toast("请填写用户名和密码", false); return; }
-    busy(btn, true, "创建中…");
+    if (!username || !password) { toast(T("请填写用户名和密码"), false); return; }
+    busy(btn, true, T("创建中…"));
     const r = await post("/api/users/add", { username, password, sudo });
     busy(btn, false);
-    toast(r.message || r.error || (r.ok ? "已创建" : "创建失败"), r.ok);
+    toast(r.message || r.error || T(r.ok ? "已创建" : "创建失败"), r.ok);
     if (r.ok) { $("usName").value = ""; $("usPass").value = ""; $("usSudo").checked = false; usLoad(); }
   });
   bind("usRefresh", "click", usLoad);
@@ -856,17 +858,17 @@
   loaders.ssh = () => sshLoad();
   async function sshLoad() {
     const j = await api("/api/ssh/info");
-    if (!j.ok) { toast(j.error || "读取失败", false); return; }
-    $("sshWho").textContent = (j.who && j.who.length) ? j.who.join("\n") : "（当前无登录会话）";
-    $("sshLast").textContent = (j.last && j.last.length) ? j.last.join("\n") : "（无记录）";
-    $("sshLastb").textContent = (j.lastb && j.lastb.length) ? j.lastb.join("\n") : "（无失败记录）";
+    if (!j.ok) { toast(j.error || T("读取失败"), false); return; }
+    $("sshWho").textContent = (j.who && j.who.length) ? j.who.join("\n") : T("（当前无登录会话）");
+    $("sshLast").textContent = (j.last && j.last.length) ? j.last.join("\n") : T("（无记录）");
+    $("sshLastb").textContent = (j.lastb && j.lastb.length) ? j.lastb.join("\n") : T("（无失败记录）");
     const lines = [];
-    if (j.accepted && j.accepted.length) lines.push("=== 成功登录 ==="), lines.push.apply(lines, j.accepted);
-    if (j.failed && j.failed.length) lines.push(""), lines.push("=== 失败/非法用户 ==="), lines.push.apply(lines, j.failed);
-    $("sshLog").textContent = lines.length ? lines.join("\n") : "（近 7 天无 sshd 登录日志）";
+    if (j.accepted && j.accepted.length) lines.push(T("=== 成功登录 ===")), lines.push.apply(lines, j.accepted);
+    if (j.failed && j.failed.length) lines.push(""), lines.push(T("=== 失败/非法用户 ===")), lines.push.apply(lines, j.failed);
+    $("sshLog").textContent = lines.length ? lines.join("\n") : T("（近 7 天无 sshd 登录日志）");
     const cfg = j.config || {};
     const labels = { port: "SSH 端口", passwordauthentication: "密码登录", permitrootlogin: "root 登录", pubkeyauthentication: "公钥登录", maxauthtries: "最大尝试次数" };
-    $("sshCfg").innerHTML = Object.keys(labels).map((k) => '<div class="kv"><span>' + labels[k] + "</span><b>" + esc(cfg[k] || "—") + "</b></div>").join("");
+    $("sshCfg").innerHTML = Object.keys(labels).map((k) => '<div class="kv"><span>' + esc(T(labels[k])) + '</span><b data-no-i18n>' + esc(cfg[k] || "—") + "</b></div>").join("");
   }
   bind("sshRefresh", "click", sshLoad);
 
@@ -874,54 +876,54 @@
   loaders.geo = () => geoLoad();
   async function geoLoad() {
     const j = await api("/api/geo/status");
-    if (!j.ok) { toast(j.error || "读取状态失败", false); return; }
+    if (!j.ok) { toast(j.error || T("读取状态失败"), false); return; }
     $("geoState").innerHTML = j.enabled
-      ? (j.applied ? '<span class="badge ok"><i></i>已开启</span>' : '<span class="badge warn"><i></i>已开启但规则未生效</span>')
-      : '<span class="badge"><i></i>未开启</span>';
+      ? (j.applied ? '<span class="badge ok"><i></i>' + esc(T("已开启")) + '</span>' : '<span class="badge warn"><i></i>' + esc(T("已开启但规则未生效")) + '</span>')
+      : '<span class="badge"><i></i>' + esc(T("未开启")) + '</span>';
     const rows = [
-      ["状态", j.enabled ? (j.applied ? "已开启（nftables 规则生效中）" : "已开启但规则丢失（将自动重建）") : "未开启"],
-      ["拦截模式", j.mode || "全部入站端口"],
-      ["放行范围", j.allow || "中国大陆 + 内网"],
-      ["IPv4 网段数", j.v4 || 0],
-      ["IPv6 网段数", j.v6 || 0],
-      ["IP 列表更新时间", j.list_updated_at || "—"],
-      ["列表已存在小时数", j.list_age_hours == null ? "—" : j.list_age_hours],
-      ["列表来源", j.source || "—"],
-      ["已拦截流量（规则生效以来）", j.blocked_packets == null ? "—" : (j.blocked_packets + " 个包 · " + fmtSize(j.blocked_bytes || 0))],
-      ["自定义白名单", (j.whitelist && j.whitelist.length) ? j.whitelist.join(", ") : "无"],
-      ["上次操作", j.updated_at || "—"],
+      [T("状态"), j.enabled ? (j.applied ? T("已开启（nftables 规则生效中）") : T("已开启但规则丢失（将自动重建）")) : T("未开启")],
+      [T("拦截模式"), j.mode ? T(j.mode) : T("全部入站端口")],
+      [T("放行范围"), j.allow ? T(j.allow) : T("中国大陆 + 内网")],
+      [T("IPv4 网段数"), j.v4 || 0],
+      [T("IPv6 网段数"), j.v6 || 0],
+      [T("IP 列表更新时间"), j.list_updated_at || "—"],
+      [T("列表已存在小时数"), j.list_age_hours == null ? "—" : j.list_age_hours],
+      [T("列表来源"), j.source || "—"],
+      [T("已拦截流量（规则生效以来）"), j.blocked_packets == null ? "—" : T("{n} 个包 · {size}", { n: j.blocked_packets, size: fmtSize(j.blocked_bytes || 0) })],
+      [T("自定义白名单"), (j.whitelist && j.whitelist.length) ? j.whitelist.join(", ") : T("无")],
+      [T("上次操作"), j.updated_at || "—"],
     ];
-    $("geoInfo").innerHTML = rows.map((r) => '<div class="kv"><span>' + esc(r[0]) + "</span><b>" + esc(r[1]) + "</b></div>").join("");
+    $("geoInfo").innerHTML = rows.map((r) => '<div class="kv"><span>' + esc(r[0]) + "</span><b" + (typeof r[1] === "number" ? "" : ' class="no-i18n"') + ">" + esc(r[1]) + "</b></div>").join("");
     const wl = $("geoWhitelist");
     if (wl) wl.value = (j.whitelist || []).join(", ");
   }
   bind("geoOn", "click", async () => {
-    if (!(await uiConfirm("开启海外拦截：除中国大陆 IP 与内网外，所有入站新连接都会被丢弃（已建立连接不受影响）。确定开启？", { okText: "开启" }))) return;
-    const btn = $("geoOn"); busy(btn, true, "应用中…");
+    if (!(await uiConfirm(T("开启海外拦截：除中国大陆 IP 与内网外，所有入站新连接都会被丢弃（已建立连接不受影响）。确定开启？"), { okText: T("开启") }))) return;
+    const btn = $("geoOn"); busy(btn, true, T("应用中…"));
     const r = await post("/api/geo/toggle", { enable: true });
     busy(btn, false);
-    toast(r.message || r.error || (r.ok ? "已开启" : "开启失败"), r.ok);
+    toast(r.message || r.error || T(r.ok ? "已开启" : "开启失败"), r.ok);
     geoLoad();
   });
   bind("geoOff", "click", async () => {
-    const btn = $("geoOff"); busy(btn, true, "关闭中…");
+    const btn = $("geoOff"); busy(btn, true, T("关闭中…"));
     const r = await post("/api/geo/toggle", { enable: false });
     busy(btn, false);
-    toast(r.message || r.error || (r.ok ? "已关闭" : "关闭失败"), r.ok);
+    toast(r.message || r.error || T(r.ok ? "已关闭" : "关闭失败"), r.ok);
     geoLoad();
   });
   bind("geoRefreshList", "click", async () => {
-    const btn = $("geoRefreshList"); busy(btn, true, "更新中…");
+    const btn = $("geoRefreshList"); busy(btn, true, T("更新中…"));
     const r = await post("/api/geo/refresh", {});
     busy(btn, false);
-    toast(r.message || r.error || (r.ok ? "列表已更新" : "更新失败"), r.ok);
+    toast(r.message || r.error || T(r.ok ? "列表已更新" : "更新失败"), r.ok);
     geoLoad();
   });
   bind("geoWlSave", "click", async () => {
-    const btn = $("geoWlSave"); busy(btn, true, "保存中…");
+    const btn = $("geoWlSave"); busy(btn, true, T("保存中…"));
     const r = await post("/api/geo/whitelist", { whitelist: ($("geoWhitelist") && $("geoWhitelist").value) || "" });
     busy(btn, false);
-    toast(r.message || r.error || (r.ok ? "白名单已保存" : "保存失败"), r.ok);
+    toast(r.message || r.error || T(r.ok ? "白名单已保存" : "保存失败"), r.ok);
     geoLoad();
   });
   bind("geoReload", "click", geoLoad);
@@ -931,9 +933,9 @@
   loaders.services = () => svcLoad();
   async function svcLoad() {
     const j = await api("/api/services");
-    if (!j.ok) { toast(j.error || "读取服务失败", false); return; }
+    if (!j.ok) { toast(j.error || T("读取服务失败"), false); return; }
     svcCache = j.services || [];
-    $("svc2Sub").textContent = "共 " + j.total + " 个服务" + (j.failed && j.failed.length ? " · " + j.failed.length + " 个失败" : "");
+    $("svc2Sub").textContent = T("共 {n} 个服务{fail}", { n: j.total, fail: (j.failed && j.failed.length) ? T(" · {n} 个失败", { n: j.failed.length }) : "" });
     svcRender();
   }
   function svcRender() {
@@ -943,16 +945,16 @@
       const cls = s.active === "active" ? "ok" : s.active === "failed" ? "bad" : "warn";
       const acts = [];
       if (s.active === "active") {
-        acts.push('<button class="act" type="button" data-svc="restart" data-name="' + esc(s.name) + '">重启</button>');
-        acts.push('<button class="act danger" type="button" data-svc="stop" data-name="' + esc(s.name) + '">停止</button>');
+        acts.push('<button class="act" type="button" data-svc="restart" data-name="' + esc(s.name) + '">' + esc(T("重启")) + '</button>');
+        acts.push('<button class="act danger" type="button" data-svc="stop" data-name="' + esc(s.name) + '">' + esc(T("停止")) + '</button>');
       } else {
-        acts.push('<button class="act primary" type="button" data-svc="start" data-name="' + esc(s.name) + '">启动</button>');
+        acts.push('<button class="act primary" type="button" data-svc="start" data-name="' + esc(s.name) + '">' + esc(T("启动")) + '</button>');
       }
-      acts.push('<button class="act" type="button" data-svc="' + (s.enabled === "enabled" ? "disable" : "enable") + '" data-name="' + esc(s.name) + '">' + (s.enabled === "enabled" ? "禁用自启" : "启用自启") + "</button>");
-      acts.push('<button class="act" type="button" data-svc="logs" data-name="' + esc(s.name) + '">日志</button>');
-      return '<tr><td class="mono">' + esc(s.name) + '</td><td><span class="badge ' + cls + '"><i></i>' + esc(s.active) + "/" + esc(s.sub) +
+      acts.push('<button class="act" type="button" data-svc="' + (s.enabled === "enabled" ? "disable" : "enable") + '" data-name="' + esc(s.name) + '">' + esc(T(s.enabled === "enabled" ? "禁用自启" : "启用自启")) + "</button>");
+      acts.push('<button class="act" type="button" data-svc="logs" data-name="' + esc(s.name) + '">' + esc(T("日志")) + '</button>');
+      return '<tr><td class="mono no-i18n">' + esc(s.name) + '</td><td><span class="badge ' + cls + '"><i></i>' + esc(s.active) + "/" + esc(s.sub) +
         "</span></td><td>" + esc(s.enabled || "—") + "</td><td>" + esc(s.description) + '</td><td class="num"><span class="fm-actions">' + acts.join("") + "</span></td></tr>";
-    }).join("") || '<tr><td colspan="5"><div class="empty">没有匹配的服务</div></td></tr>';
+    }).join("") || '<tr><td colspan="5"><div class="empty">' + esc(T("没有匹配的服务")) + '</div></td></tr>';
   }
   bind("svcFilter", "input", svcRender);
   bind("svcRefresh", "click", svcLoad);
@@ -963,18 +965,18 @@
     if (act === "logs") {
       $("svcLogPanel").hidden = false;
       $("svcLogTitle").textContent = name;
-      $("svcLogs").textContent = "加载中…";
+      $("svcLogs").textContent = T("加载中…");
       const j = await api("/api/service/logs?name=" + encodeURIComponent(name) + "&lines=150");
-      $("svcLogs").textContent = j.ok ? (j.logs || "（无日志）") : (j.error || "读取失败");
+      $("svcLogs").textContent = j.ok ? (j.logs || T("（无日志）")) : (j.error || T("读取失败"));
       $("svcLogPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
       return;
     }
-    if (act === "stop" && !(await uiConfirm("确定停止服务 " + name + "？", { okText: "停止" }))) return;
-    if (act === "restart" && !(await uiConfirm("确定重启服务 " + name + "？", { okText: "重启" }))) return;
+    if (act === "stop" && !(await uiConfirm(T("确定停止服务 {name}？", { name: name }), { okText: T("停止") }))) return;
+    if (act === "restart" && !(await uiConfirm(T("确定重启服务 {name}？", { name: name }), { okText: T("重启") }))) return;
     busy(b, true, "…");
     const r = await post("/api/service/action", { name, action: act });
     busy(b, false);
-    toast(r.message || r.error || (r.ok ? "已执行" : "操作失败"), r.ok);
+    toast(r.message || r.error || T(r.ok ? "已执行" : "操作失败"), r.ok);
     svcLoad();
   });
 
@@ -982,9 +984,9 @@
   loaders.logs = () => lgLoad();
   async function lgLoad() {
     const unit = $("lgUnit").value.trim(), q = $("lgQ").value.trim(), lines = $("lgLines").value;
-    $("lgOut").textContent = "加载中…";
+    $("lgOut").textContent = T("加载中…");
     const j = await api("/api/logs?unit=" + encodeURIComponent(unit) + "&q=" + encodeURIComponent(q) + "&lines=" + encodeURIComponent(lines));
-    $("lgOut").textContent = j.ok ? (j.logs || "（无日志）") : (j.error || "读取失败");
+    $("lgOut").textContent = j.ok ? (j.logs || T("（无日志）")) : (j.error || T("读取失败"));
   }
   bind("lgGo", "click", lgLoad);
   bind("lgUnit", "keydown", (e) => { if (e.key === "Enter") lgLoad(); });
@@ -994,13 +996,13 @@
   let updTimer = null, updNotify = false;
   loaders.updates = () => { updLoad(); updCheckJob(); };
   async function updLoad() {
-    $("updSub").textContent = "检测中…";
+    $("updSub").textContent = T("检测中…");
     const j = await api("/api/updates");
-    if (!j.ok) { $("updSub").textContent = "检测失败"; toast(j.error || "检测失败", false); return; }
-    $("updSub").textContent = j.count + " 个可升级 · " + (j.checked_at || "");
+    if (!j.ok) { $("updSub").textContent = T("检测失败"); toast(j.error || T("检测失败"), false); return; }
+    $("updSub").textContent = T("{n} 个可升级 · {at}", { n: j.count, at: j.checked_at || "" });
     $("updList").innerHTML = (j.items || []).map((x) =>
-      '<tr><td class="mono">' + esc(x.name) + "</td><td class=\"mono\">" + esc(x.current) + '</td><td class="mono">' + esc(x.version) + "</td><td>" + esc(x.repo) + "</td></tr>"
-    ).join("") || '<tr><td colspan="4"><div class="empty">没有可升级的软件包</div></td></tr>';
+      '<tr><td class="mono no-i18n">' + esc(x.name) + "</td><td class=\"mono no-i18n\">" + esc(x.current) + '</td><td class="mono no-i18n">' + esc(x.version) + "</td><td>" + esc(x.repo) + "</td></tr>"
+    ).join("") || '<tr><td colspan="4"><div class="empty">' + esc(T("没有可升级的软件包")) + '</div></td></tr>';
   }
   function updSetButtons(dis) {
     ["updRefresh", "updUpgrade"].forEach((id) => { const b = $(id); if (b) b.disabled = dis; });
@@ -1017,17 +1019,17 @@
         const p = Math.max(2, Math.min(100, j.percent || 0));
         bar.style.width = p + "%";
         pct.textContent = p + "%";
-        txt.textContent = "正在升级 " + j.done + " / " + j.total + (j.current ? " · 当前：" + j.current : "");
+        txt.textContent = T("正在升级 {done} / {total}{cur}", { done: j.done, total: j.total, cur: j.current ? T(" · 当前：{c}", { c: j.current }) : "" });
       } else {
         wrap.classList.add("indeterminate");
         pct.textContent = "…";
-        txt.textContent = (isUpg ? "正在升级软件包…" : "正在刷新软件源…") + " 已处理 " + (j.done || 0) + " 项" + (j.current ? " · " + j.current : "");
+        txt.textContent = (isUpg ? T("正在升级软件包…") : T("正在刷新软件源…")) + " " + T("已处理 {n} 项", { n: j.done || 0 }) + (j.current ? " · " + j.current : "");
       }
     } else {
       wrap.classList.remove("indeterminate");
       bar.style.width = "100%";
       pct.textContent = "100%";
-      txt.textContent = (j.message || "已完成") + (j.finished_at ? " · " + j.finished_at : "") + (j.total ? "（共 " + j.total + " 个包）" : "");
+      txt.textContent = (j.message || T("已完成")) + (j.finished_at ? " · " + j.finished_at : "") + (j.total ? T("（共 {n} 个包）", { n: j.total }) : "");
     }
     if (j.output) { $("updOut").hidden = false; $("updOut").textContent = j.output; }
   }
@@ -1040,7 +1042,7 @@
       updSetButtons(false);
       if (updNotify) {
         updNotify = false;
-        toast(j.message || (j.result_ok ? "完成" : "失败"), !!j.result_ok);
+        toast(j.message || T(j.result_ok ? "完成" : "失败"), !!j.result_ok);
         updLoad();
       }
     }
@@ -1060,15 +1062,15 @@
   bind("updReload", "click", updLoad);
   bind("updRefresh", "click", async () => {
     const r = await post("/api/updates/refresh", {});
-    if (!r.ok) { toast(r.error || "刷新失败", false); return; }
-    toast(r.message || "已开始刷新软件源", true);
+    if (!r.ok) { toast(r.error || T("刷新失败"), false); return; }
+    toast(r.message || T("已开始刷新软件源"), true);
     updStartPoll(true);
   });
   bind("updUpgrade", "click", async () => {
-    if (!(await uiConfirm("确定执行 apt-get upgrade 升级全部软件包？可能需要几分钟。", { okText: "开始升级" }))) return;
+    if (!(await uiConfirm(T("确定执行 apt-get upgrade 升级全部软件包？可能需要几分钟。"), { okText: T("开始升级") }))) return;
     const r = await post("/api/updates/upgrade", {});
-    if (!r.ok) { toast(r.error || "升级失败", false); return; }
-    toast(r.message || "已开始升级", true);
+    if (!r.ok) { toast(r.error || T("升级失败"), false); return; }
+    toast(r.message || T("已开始升级"), true);
     updStartPoll(true);
   });
 
@@ -1082,19 +1084,19 @@
       ? sysListenAll.filter((l) => (l.proto + " " + l.local + " " + (l.proc || "")).toLowerCase().includes(q))
       : sysListenAll;
     $("sysListen").innerHTML = list.slice(0, q ? 300 : 200).map((l) =>
-      '<tr><td class="mono">' + esc(l.proto) + '</td><td class="mono">' + esc(l.local) + "</td><td>" + esc(l.proc || "—") + "</td></tr>"
-    ).join("") || '<tr><td colspan="3"><div class="empty">' + (q ? "没有匹配的监听端口" : "无监听端口") + "</div></td></tr>";
+      '<tr><td class="mono">' + esc(l.proto) + '</td><td class="mono no-i18n">' + esc(l.local) + '</td><td class="no-i18n">' + esc(l.proc || "—") + "</td></tr>"
+    ).join("") || '<tr><td colspan="3"><div class="empty">' + esc(T(q ? "没有匹配的监听端口" : "无监听端口")) + "</div></td></tr>";
     $("sysListenSub").textContent = q
-      ? "匹配 " + list.length + " / 共 " + sysListenAll.length + " 个监听"
-      : "共 " + sysListenAll.length + " 个监听";
+      ? T("匹配 {m} / 共 {t} 个监听", { m: list.length, t: sysListenAll.length })
+      : T("共 {t} 个监听", { t: sysListenAll.length });
   }
   async function sysLoad() {
     const j = await api("/api/system");
-    if (!j.ok) { toast(j.error || "读取失败", false); return; }
+    if (!j.ok) { toast(j.error || T("读取失败"), false); return; }
     $("sysDisks").innerHTML = (j.disks || []).map((d) =>
-      '<tr><td class="mono">' + esc(d.fs) + "</td><td>" + esc(d.mount) + '</td><td class="num">' + fmtSize(d.size) +
+      '<tr><td class="mono no-i18n">' + esc(d.fs) + '</td><td class="no-i18n">' + esc(d.mount) + '</td><td class="num">' + fmtSize(d.size) +
       '</td><td class="num">' + fmtSize(d.used) + '</td><td class="num">' + fmtSize(d.avail) + '</td><td class="num">' + esc(d.use) + "%</td></tr>"
-    ).join("") || '<tr><td colspan="6"><div class="empty">无数据</div></td></tr>';
+    ).join("") || '<tr><td colspan="6"><div class="empty">' + esc(T("无数据")) + '</div></td></tr>';
     const blocks = [];
     (function walk(arr, depth) {
       (arr || []).forEach((b) => {
@@ -1103,14 +1105,14 @@
       });
     })(j.blocks, 0);
     $("sysBlocks").innerHTML = blocks.slice(0, 120).map((b) =>
-      '<tr><td class="mono" style="padding-left:' + (8 + b.d * 16) + 'px">' + esc(b.name) + "</td><td>" + esc(b.type) +
-      '</td><td class="num">' + fmtSize(b.size) + "</td><td>" + esc(b.fs) + "</td><td>" + esc(b.mount) + "</td><td>" + esc(b.model) + "</td></tr>"
-    ).join("") || '<tr><td colspan="6"><div class="empty">无数据</div></td></tr>';
+      '<tr><td class="mono no-i18n" style="padding-left:' + (8 + b.d * 16) + 'px">' + esc(b.name) + '</td><td class="no-i18n">' + esc(b.type) +
+      '</td><td class="num">' + fmtSize(b.size) + '</td><td class="no-i18n">' + esc(b.fs) + '</td><td class="no-i18n">' + esc(b.mount) + '</td><td class="no-i18n">' + esc(b.model) + "</td></tr>"
+    ).join("") || '<tr><td colspan="6"><div class="empty">' + esc(T("无数据")) + '</div></td></tr>';
     $("sysNics").innerHTML = (j.nics || []).map((n) =>
-      '<tr><td class="mono">' + esc(n.name) + '</td><td><span class="badge ' + (n.state === "up" ? "ok" : "warn") + '"><i></i>' + esc(n.state || "?") + "</span></td><td class=\"mono\">" +
-      esc((n.ipv4 || []).concat(n.ipv6 || []).join(", ") || "—") + '</td><td class="mono">' + esc(n.mac) + "</td><td>" + esc(n.speed || "—") +
+      '<tr><td class="mono no-i18n">' + esc(n.name) + '</td><td><span class="badge ' + (n.state === "up" ? "ok" : "warn") + '"><i></i>' + esc(n.state || "?") + '</span></td><td class="mono no-i18n">' +
+      esc((n.ipv4 || []).concat(n.ipv6 || []).join(", ") || "—") + '</td><td class="mono no-i18n">' + esc(n.mac) + '</td><td class="no-i18n">' + esc(n.speed || "—") +
       '</td><td class="num">↓' + fmtSize(n.rx) + " ↑" + fmtSize(n.tx) + "</td></tr>"
-    ).join("") || '<tr><td colspan="6"><div class="empty">无数据</div></td></tr>';
+    ).join("") || '<tr><td colspan="6"><div class="empty">' + esc(T("无数据")) + '</div></td></tr>';
     sysListenAll = j.listening || [];
     renderListen();
   }
@@ -1125,54 +1127,55 @@
   loaders.diagnose = () => dgLoad();
   async function dgLoad() {
     const j = await api("/api/diagnose");
-    if (!j.ok) { toast(j.error || "检测失败", false); return; }
-    $("dgSub").textContent = "检测于 " + (j.checked_at || "") + (j.last_auto_run ? " · 上次自动纠错 " + j.last_auto_run : "");
+    if (!j.ok) { toast(j.error || T("检测失败"), false); return; }
+    $("dgSub").textContent = T("检测于 {at}{auto}", { at: j.checked_at || "", auto: j.last_auto_run ? T(" · 上次自动纠错 {t}", { t: j.last_auto_run }) : "" });
     $("dgAuto").checked = !!j.auto_fix;
+    const stMap = { ok: "正常", warn: "警告", error: "异常" };
     $("dgList").innerHTML = (j.items || []).map((it) => {
       const cls = it.status === "ok" ? "ok" : it.status === "error" ? "bad" : "warn";
-      const fixBtn = it.fixable ? '<button class="act primary" type="button" data-dg="' + esc(it.id) + '">' + esc(it.fix_label || "修复") + "</button>" : "";
-      return '<div class="dg-row"><span class="badge ' + cls + '"><i></i>' + esc(it.status) + '</span><div class="dg-main"><div class="dg-title">' +
-        esc(it.title) + '</div><div class="dg-detail">' + esc(it.detail || "") + '</div></div><div class="act-group">' + fixBtn + "</div></div>";
-    }).join("") || '<div class="empty">没有检测项</div>';
+      const fixBtn = it.fixable ? '<button class="act primary" type="button" data-dg="' + esc(it.id) + '">' + esc(T(it.fix_label || "修复")) + "</button>" : "";
+      return '<div class="dg-row"><span class="badge ' + cls + '"><i></i>' + esc(T(stMap[it.status] || it.status)) + '</span><div class="dg-main"><div class="dg-title">' +
+        esc(T(it.title)) + '</div><div class="dg-detail">' + esc(T(it.detail || "")) + '</div></div><div class="act-group">' + fixBtn + "</div></div>";
+    }).join("") || '<div class="empty">' + esc(T("没有检测项")) + '</div>';
     if (j.last_auto_actions && j.last_auto_actions.length) {
       $("dgLast").hidden = false;
-      $("dgLast").textContent = "上次自动纠错：" + j.last_auto_actions.map((a) => (a.id || "") + (a.ok ? " ✓" : " ✗ " + (a.message || ""))).join("；");
+      $("dgLast").textContent = T("上次自动纠错：") + j.last_auto_actions.map((a) => (a.id || "") + (a.ok ? " ✓" : " ✗ " + (a.message || ""))).join("；");
     } else {
       $("dgLast").hidden = true;
     }
   }
   bind("dgRun", "click", dgLoad);
   bind("dgFixAll", "click", async () => {
-    const btn = $("dgFixAll"); busy(btn, true, "修复中…");
+    const btn = $("dgFixAll"); busy(btn, true, T("修复中…"));
     const r = await post("/api/diagnose/fix", { id: "all" });
     busy(btn, false);
-    toast(r.message || r.error || (r.ok ? "已完成" : "失败"), r.ok);
+    toast(r.message || r.error || T(r.ok ? "已完成" : "失败"), r.ok);
     dgLoad();
   });
   bind("dgAuto", "change", async (ev) => {
     const r = await post("/api/diagnose/autofix", { enabled: ev.target.checked });
-    toast(r.message || r.error || (r.ok ? "已设置" : "设置失败"), r.ok);
+    toast(r.message || r.error || T(r.ok ? "已设置" : "设置失败"), r.ok);
     if (!r.ok) ev.target.checked = !ev.target.checked;
   });
   document.addEventListener("click", async (ev) => {
     const b = ev.target && ev.target.closest ? ev.target.closest("button[data-dg]") : null;
     if (!b) return;
-    busy(b, true, "修复中…");
+    busy(b, true, T("修复中…"));
     const r = await post("/api/diagnose/fix", { id: b.dataset.dg });
     busy(b, false);
-    const detail = (r.actions || []).map((a) => a.action + (a.ok ? " ✓" : " ✗")).join("，");
-    toast((r.message || r.error || (r.ok ? "已修复" : "修复失败")) + (detail ? "：" + detail : ""), r.ok);
+    const detail = (r.actions || []).map((a) => a.action + (a.ok ? " ✓" : " ✗")).join(", ");
+    toast((r.message || r.error || T(r.ok ? "已修复" : "修复失败")) + (detail ? T("：{detail}", { detail: detail }) : ""), r.ok);
     dgLoad();
   });
 
   bind("memRelease", "click", async () => {
     const btn = $("memRelease");
-    busy(btn, true, "释放中…");
+    busy(btn, true, T("释放中…"));
     try {
       const r = await post("/api/memory/release", {});
-      toast(r.message || r.error || (r.ok ? "已释放内存" : "释放失败"), r.ok);
+      toast(r.message || r.error || T(r.ok ? "已释放内存" : "释放失败"), r.ok);
     } catch (e) {
-      toast("释放失败：" + e.message, false);
+      toast(T("释放失败：{msg}", { msg: e.message }), false);
     } finally {
       busy(btn, false);
     }
@@ -1201,13 +1204,12 @@
     const run = j.run || null;
     const sub = $("bkSub");
     if (running && run) {
-      sub.textContent = "正在备份 " + (run.done || 0) + " / " + (run.total || 0);
+      sub.textContent = T("正在备份 {done} / {total}", { done: run.done || 0, total: run.total || 0 });
     } else if (latest) {
-      sub.textContent = "上次备份：" + String(latest.ts || "").replace("T", " ") + " · " + (latest.succeeded || 0) + "/" +
-        (latest.total || 0) + " 成功 · " + fmtSize(latest.total_size) + " · 耗时 " + (latest.duration || 0) + "s" +
-        (latest.ok ? "" : " · 有失败项");
+      sub.textContent = T("上次备份：{ts}", { ts: String(latest.ts || "").replace("T", " ") }) + " · " + T("{ok}/{total} 成功", { ok: latest.succeeded || 0, total: latest.total || 0 }) + " · " +
+        fmtSize(latest.total_size) + " · " + T("耗时 {dur}s", { dur: latest.duration || 0 }) + (latest.ok ? "" : T(" · 有失败项"));
     } else {
-      sub.textContent = "尚未备份";
+      sub.textContent = T("尚未备份");
     }
     const box = $("bkProgress");
     if (running && run) {
@@ -1219,7 +1221,7 @@
       wrap.classList.remove("indeterminate");
       bar.style.width = p + "%";
       pct.textContent = p + "%";
-      txt.textContent = "正在备份（" + done + " / " + total + "）" + (run.current ? " · 当前：" + run.current : "");
+      txt.textContent = T("正在备份（{done} / {total}）", { done: done, total: total }) + (run.current ? T(" · 当前：{c}", { c: run.current }) : "");
     } else {
       box.hidden = true;
     }
@@ -1228,62 +1230,169 @@
       const doneIds = {};
       (run.items || []).forEach((x) => { doneIds[x.id] = true; });
       rows = (run.items || []).map((x) =>
-        "<tr><td>" + esc(BK_TITLES[x.id] || x.id) + "</td><td>" + (x.ok ? '<span class="badge ok">完成</span>' : '<span class="badge bad">失败</span>') +
+        '<tr><td>' + esc(T(BK_TITLES[x.id] || x.id)) + "</td><td>" + (x.ok ? '<span class="badge ok">' + esc(T("完成")) + '</span>' : '<span class="badge bad">' + esc(T("失败")) + '</span>') +
         '</td><td class="mono">—</td><td class="num">' + (x.ok ? fmtSize(x.size) : "—") + '</td><td class="num">—</td></tr>'
       ).join("");
       if (run.current && !doneIds[run.current_id]) {
-        rows += '<tr><td>' + esc(run.current) + '</td><td><span class="badge warn">进行中…</span></td><td class="mono">—</td><td class="num">—</td><td class="num">—</td></tr>';
+        rows += '<tr><td class="no-i18n">' + esc(run.current) + '</td><td><span class="badge warn">' + esc(T("进行中…")) + '</span></td><td class="mono">—</td><td class="num">—</td><td class="num">—</td></tr>';
       }
     } else if (latest && latest.items) {
       rows = latest.items.map((x) =>
-        "<tr><td>" + esc(x.title) + (x.ok ? "" : '<div class="panel-hint" style="color:var(--bad)">' + esc(x.error || "") + "</div>") + "</td><td>" +
-        (x.ok ? '<span class="badge ok">成功</span>' : '<span class="badge bad">失败</span>') + '</td><td class="mono">' + esc(x.file || "") +
+        '<tr><td>' + esc(T(x.title)) + (x.ok ? "" : '<div class="panel-hint no-i18n" style="color:var(--bad)">' + esc(x.error || "") + "</div>") + "</td><td>" +
+        (x.ok ? '<span class="badge ok">' + esc(T("成功")) + '</span>' : '<span class="badge bad">' + esc(T("失败")) + '</span>') + '</td><td class="mono no-i18n">' + esc(x.file || "") +
         '</td><td class="num">' + (x.ok ? fmtSize(x.size) : "—") + '</td><td class="num">' + (x.duration != null ? esc(x.duration) + "s" : "—") + "</td></tr>"
       ).join("");
     }
-    $("bkItems").innerHTML = rows || '<tr><td colspan="5"><div class="empty">还没有备份记录</div></td></tr>';
+    $("bkItems").innerHTML = rows || '<tr><td colspan="5"><div class="empty">' + esc(T("还没有备份记录")) + '</div></td></tr>';
     const files = j.files || [];
-    $("bkFilesSub").textContent = "共 " + (j.file_count || 0) + " 个文件，显示最近 " + files.length + " 个";
+    $("bkFilesSub").textContent = T("共 {n} 个文件，显示最近 {m} 个", { n: j.file_count || 0, m: files.length });
     $("bkFiles").innerHTML = files.map((f) => {
       const sub2 = String(f.rel || "").split("/")[0];
-      return "<tr><td>" + esc(BK_KIND[sub2] || sub2) + '</td><td class="mono">' + esc(f.rel) + "</td><td>" + esc(f.mtime_text) + '</td><td class="num">' + fmtSize(f.size) + "</td></tr>";
-    }).join("") || '<tr><td colspan="4"><div class="empty">暂无备份文件</div></td></tr>';
+      return "<tr><td>" + esc(BK_KIND[sub2] || sub2) + '</td><td class="mono no-i18n">' + esc(f.rel) + '</td><td class="no-i18n">' + esc(f.mtime_text) + '</td><td class="num">' + fmtSize(f.size) + "</td></tr>";
+    }).join("") || '<tr><td colspan="4"><div class="empty">' + esc(T("暂无备份文件")) + '</div></td></tr>';
     if (j.disk && j.disk.total) {
-      $("bkDisk").textContent = "备份目录 " + (j.base || "") + " · 所在磁盘剩余 " + fmtSize(j.disk.free) + " / " + fmtSize(j.disk.total);
+      $("bkDisk").textContent = T("备份目录 {base} · 所在磁盘剩余 {free} / {total}", { base: j.base || "", free: fmtSize(j.disk.free), total: fmtSize(j.disk.total) });
     } else {
-      $("bkDisk").textContent = "备份目录 " + (j.base || "");
+      $("bkDisk").textContent = T("备份目录 {base}", { base: j.base || "" });
     }
   }
   async function bkLoadLog() {
     const j = await api("/api/backup/log?lines=60");
-    if (j && j.ok) $("bkLog").textContent = j.log || "（暂无日志）";
+    if (j && j.ok) $("bkLog").textContent = j.log || T("（暂无日志）");
   }
   async function bkLoad() {
     const j = await api("/api/backup/status");
-    if (!j.ok) { toast(j.error || "读取备份状态失败", false); return; }
+    if (!j.ok) { toast(j.error || T("读取备份状态失败"), false); return; }
     bkRender(j);
     bkLoadLog();
     const btn = $("bkRun");
-    if (btn) { btn.disabled = !!j.running; if (!btn.dataset.old) btn.textContent = j.running ? "备份中…" : "立即备份"; }
+    if (btn) { btn.disabled = !!j.running; if (!btn.dataset.old) btn.textContent = j.running ? T("备份中…") : T("立即备份"); }
     if (j.running) {
       bkWasRunning = true;
       if (!bkTimer) bkTimer = setInterval(bkLoad, 2500);
     } else if (bkTimer) {
       clearInterval(bkTimer);
       bkTimer = null;
-      if (bkWasRunning) { bkWasRunning = false; toast("数据库备份完成", true); }
+      if (bkWasRunning) { bkWasRunning = false; toast(T("数据库备份完成"), true); }
     }
   }
   bind("bkRun", "click", async () => {
     const btn = $("bkRun");
-    busy(btn, true, "启动中…");
+    busy(btn, true, T("启动中…"));
     const r = await post("/api/backup/run", {});
     busy(btn, false);
-    toast(r.message || r.error || (r.ok ? "已开始备份" : "启动失败"), r.ok);
+    toast(r.message || r.error || T(r.ok ? "已开始备份" : "启动失败"), r.ok);
     bkWasRunning = !!r.ok;
     bkLoad();
   });
   bind("bkRefresh", "click", () => bkLoad());
+
+  /* ---------------- FRP 穿透（frpc） ---------------- */
+  let frpTimer = null;
+  function fmtUptime(sec) {
+    const t = Math.max(0, Math.floor(Number(sec) || 0));
+    const d = Math.floor(t / 86400), h = Math.floor((t % 86400) / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+    if (d > 0) return T("{d} 天 {h} 小时 {m} 分", { d: d, h: h, m: m });
+    if (h > 0) return T("{h} 小时 {m} 分", { h: h, m: m });
+    if (m > 0) return T("{m} 分 {s} 秒", { m: m, s: s });
+    return T("{s} 秒", { s: s });
+  }
+  loaders.frp = () => { frpLoad(); frpLoadLog(); frpLoadCfg(true); };
+  function frpRender(j) {
+    const run = !!j.running;
+    const b = j.binary || {}, c = j.config || {};
+    $("frpSub").innerHTML = run
+      ? '<span class="badge ok"><i></i>' + esc(T("运行中")) + "</span>"
+      : '<span class="badge"><i></i>' + esc(T("已停止")) + "</span>";
+    const rows = [
+      [T("运行状态"), run ? T("运行中（PID {pid}）", { pid: j.pid }) : T("已停止")],
+      [T("启动时间"), run && j.started_at ? j.started_at : "—"],
+      [T("已运行"), run ? fmtUptime(j.uptime_seconds) : "—"],
+      [T("frpc 版本"), b.version || (b.exists ? "—" : T("未安装"))],
+      [T("可执行文件"), (b.path || "—") + (b.executable ? "" : (b.exists ? T("（无执行权限）") : T("（不存在）")))],
+      [T("配置文件"), (c.path || "—") + (c.exists ? " · " + fmtSize(c.size) : T("（不存在）"))],
+      [T("日志文件"), j.log_path || "—"],
+    ];
+    $("frpInfo").innerHTML = rows.map((r) => '<div class="kv"><span>' + esc(r[0]) + '</span><b class="no-i18n">' + esc(r[1]) + "</b></div>").join("");
+    const bs = $("frpStart"), bp = $("frpStop"), br = $("frpRestart");
+    if (bs) bs.disabled = run;
+    if (bp) bp.disabled = !run;
+    if (br) br.disabled = !run;
+  }
+  async function frpLoad() {
+    const j = await api("/api/frp/status");
+    if (!j.ok) { toast(j.error || T("读取 FRP 状态失败"), false); return; }
+    frpRender(j);
+    if (j.running) {
+      if (!frpTimer) frpTimer = setInterval(() => {
+        if (activePane === "frp") { frpLoad(); frpLoadLog(); } else { clearInterval(frpTimer); frpTimer = null; }
+      }, 4000);
+    } else if (frpTimer) {
+      clearInterval(frpTimer);
+      frpTimer = null;
+    }
+  }
+  async function frpLoadLog() {
+    const j = await api("/api/frp/log?lines=200");
+    $("frpLog").textContent = j.ok ? (j.logs || T("（暂无日志）")) : (j.error || T("读取日志失败"));
+    if (j.ok) $("frpLogSub").textContent = T("最近 {n} 行", { n: 200 });
+  }
+  async function frpLoadCfg(keepHint) {
+    const j = await api("/api/frp/config");
+    if (!j.ok) { toast(j.error || T("读取配置失败"), false); return; }
+    $("frpConfig").value = j.exists ? (j.content || "") : "";
+    $("frpCfgSub").textContent = j.exists
+      ? (j.path + " · " + j.mtime + " · " + fmtSize(j.size))
+      : (j.path + " " + T("（尚未创建）"));
+    if (!keepHint) {
+      $("frpCfgHint").textContent = j.exists ? T("修改后点击「保存配置」") : T("填写 frpc.toml 后点击「保存配置」");
+    }
+  }
+  async function frpAct(act, btn) {
+    if (act === "stop" && !(await uiConfirm(T("确定停止 frpc 吗？正在通过 FRP 转发的连接会断开。"), { okText: T("停止") }))) return;
+    if (act === "restart" && !(await uiConfirm(T("确定重启 frpc 吗？"), { okText: T("重启") }))) return;
+    busy(btn, true, act === "start" ? T("启动中…") : act === "stop" ? T("停止中…") : T("重启中…"));
+    const r = await post("/api/frp/action", { action: act });
+    busy(btn, false);
+    toast(r.message || r.error || T(r.ok ? "操作成功" : "操作失败"), r.ok);
+    frpLoad();
+    frpLoadLog();
+    setTimeout(frpLoadLog, 800);
+  }
+  bind("frpRefresh", "click", () => { frpLoad(); frpLoadLog(); });
+  bind("frpStart", "click", (e) => frpAct("start", e.currentTarget));
+  bind("frpStop", "click", (e) => frpAct("stop", e.currentTarget));
+  bind("frpRestart", "click", (e) => frpAct("restart", e.currentTarget));
+  bind("frpCfgReload", "click", () => frpLoadCfg(false));
+  bind("frpCfgSave", "click", async () => {
+    const btn = $("frpCfgSave");
+    const content = $("frpConfig").value;
+    if (!content.trim()) { toast(T("配置内容不能为空"), false); return; }
+    busy(btn, true, T("保存中…"));
+    const r = await post("/api/frp/config", { content: content });
+    busy(btn, false);
+    toast(r.message || r.error || T(r.ok ? "配置已保存" : "保存失败"), r.ok);
+    if (r.ok) {
+      await frpLoadCfg(true);
+      $("frpCfgHint").textContent = r.message || T("配置已保存");
+      frpLoad();
+    } else {
+      $("frpCfgHint").textContent = r.error || T("保存失败");
+    }
+  });
+  bind("frpCfgPick", "change", (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    if (f.size > 256 * 1024) { toast(T("配置文件过大（上限 256 KB）"), false); return; }
+    const rd = new FileReader();
+    rd.onload = () => {
+      $("frpConfig").value = String(rd.result || "");
+      $("frpCfgHint").textContent = T("已读取「{name}」，点击「保存配置」生效", { name: f.name });
+    };
+    rd.onerror = () => toast(T("读取文件失败"), false);
+    rd.readAsText(f, "utf-8");
+  });
 
   /* ---------------- 网页内确认弹窗（替代浏览器原生 confirm） ---------------- */
   let uiConfirmResolve = null;
@@ -1292,8 +1401,8 @@
     return new Promise((resolve) => {
       uiConfirmResolve = resolve;
       $("uiConfirmMsg").textContent = msg;
-      $("uiConfirmOk").textContent = opts.okText || "确定";
-      $("uiConfirmCancel").textContent = opts.cancelText || "取消";
+      $("uiConfirmOk").textContent = T(opts.okText || "确定");
+      $("uiConfirmCancel").textContent = T(opts.cancelText || "取消");
       const ov = $("uiConfirmOverlay");
       ov.classList.add("open");
       ov.setAttribute("aria-hidden", "false");
@@ -1319,5 +1428,9 @@
     if (ev.key === "Escape" && $("uiConfirmOverlay") && $("uiConfirmOverlay").classList.contains("open")) uiConfirmClose(false);
   });
 
+  window.addEventListener("ayane:lang", () => {
+    if (loaders[activePane]) { try { loaders[activePane](); } catch (e) {} }
+    if ($("fmTaskOverlay") && $("fmTaskOverlay").classList.contains("open")) { try { fmTaskLoad(); } catch (e) {} }
+  });
   window.addEventListener("DOMContentLoaded", () => { /* panes load lazily on tab click */ });
 })();
