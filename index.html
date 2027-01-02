@@ -823,6 +823,27 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
   <section class="tab-pane" id="pane-ai">
     <div class="panel">
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#8f897f"></span><h2>AI 设置（API / 提示词）</h2></div><span class="panel-sub" id="aiSetSub" data-no-i18n>--</span></div>
+      <div class="panel-pad">
+        <div class="kv-grid">
+          <div><div class="panel-hint" style="margin:0 0 4px">本地 AI 地址（llama.cpp）</div><input class="fm-input" id="aiSetLocalBase" placeholder="http://127.0.0.1:8080/v1" spellcheck="false" autocomplete="off"></div>
+          <div><div class="panel-hint" style="margin:0 0 4px">云端 API 地址（OpenAI 兼容）</div><input class="fm-input" id="aiSetCloudBase" placeholder="https://api.deepseek.com" spellcheck="false" autocomplete="off"></div>
+          <div><div class="panel-hint" style="margin:0 0 4px">云端 API Key</div><input class="fm-input" id="aiSetKey" type="password" placeholder="留空 = 保持不变" spellcheck="false" autocomplete="new-password"></div>
+          <div><div class="panel-hint" style="margin:0 0 4px">默认模型</div><input class="fm-input" id="aiSetModel" list="aiSetModelList" placeholder="cloud/deepseek-flash" spellcheck="false" autocomplete="off"><datalist id="aiSetModelList"></datalist></div>
+        </div>
+        <div style="margin-top:10px">
+          <div class="panel-hint" style="margin:0 0 4px">系统提示词（留空使用默认；联网搜索 / 深度思考相关指令会自动追加在后面）</div>
+          <textarea id="aiSetPrompt" class="fm-editor" style="min-height:84px" spellcheck="false" placeholder="例如：你是我的私人运维助手，回答要简洁直接，代码用 Markdown 代码块。"></textarea>
+        </div>
+        <div class="fm-bar" style="margin-top:8px;margin-bottom:0">
+          <button class="ctrl primary" id="aiSetSave" type="button">保存设置</button>
+          <button class="ctrl" id="aiSetReload" type="button">重新加载</button>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px"><input type="checkbox" id="aiSetClearKey"> 清除已保存的 Key</label>
+          <span class="panel-hint" id="aiSetHint" style="margin:0"></span>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
       <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>本地 AI 助手</h2></div><span class="panel-sub" id="aiSub">--</span></div>
       <div class="panel-pad">
         <div class="ai-bar">
@@ -832,7 +853,7 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
           <button class="ctrl" id="aiClear" type="button">清空对话</button>
           <button class="ctrl" id="aiRefresh" type="button">刷新状态</button>
         </div>
-        <div class="panel-hint" id="aiHint">本地模型运行在服务器本机（llama.cpp + DeepSeek-R1-1.5B，OpenAI 兼容 API），支持深度思考（展示推理过程）与联网搜索（Bing RSS 实时检索）。</div>
+        <div class="panel-hint" id="aiHint">云端模型（☁）走 DeepSeek 官方 API，实测 deepseek-flash ≈130 tok/s、deepseek-v4-pro ≈78 tok/s（每秒远超 60 token）；本地模型受 CPU 限制（1.5B ≈19 tok/s，9B ≈2.5 tok/s）。可在上方「AI 设置」里随时修改 API 地址 / Key / 默认模型 / 系统提示词。</div>
         <div class="ai-log" id="aiLog" style="margin-top:10px"></div>
         <div class="ai-compose">
           <textarea id="aiInput" placeholder="输入问题…（Ctrl+Enter 发送）" spellcheck="false"></textarea>

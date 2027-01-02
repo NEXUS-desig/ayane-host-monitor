@@ -3534,6 +3534,103 @@ def _ai_resolve(cfg, model):
     return cfg["base_url"], cfg["api_key"], m, "local"
 
 
+def _ai_mask_key(k):
+    k = str(k or "")
+    if not k:
+        return ""
+    if len(k) <= 8:
+        return "*" * len(k)
+    return k[:4] + "****" + k[-4:]
+
+
+def _write_panel_config(updates):
+    """把设置写回面板 config.json（保持原属主与权限），并同步内存 _CFG。"""
+    path = os.path.join(BASE_DIR, "config.json")
+    st = None
+    try:
+        st = os.stat(path)
+    except OSError:
+        pass
+    data = _read_json(path, {})
+    if not isinstance(data, dict):
+        data = {}
+    data.update(updates)
+    tmp = path + ".tmp-%d" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    try:
+        if st is not None:
+            os.chmod(tmp, st.st_mode & 0o777)
+            try:
+                os.chown(tmp, st.st_uid, st.st_gid)
+            except OSError:
+                pass
+        else:
+            os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+    _CFG.clear()
+    _CFG.update(data)
+
+
+def ai_settings_get():
+    cfg = _ai_cfg()
+    key = cfg.get("cloud_api_key") or ""
+    sp = _CFG.get("ai_system_prompt") if isinstance(_CFG.get("ai_system_prompt"), str) else ""
+    return {
+        "ok": True,
+        "local_base_url": cfg["base_url"],
+        "cloud_base_url": cfg["cloud_base_url"],
+        "cloud_key_configured": bool(key),
+        "cloud_key_masked": _ai_mask_key(key),
+        "model": cfg["model"],
+        "system_prompt": sp,
+        "timeout": cfg["timeout"],
+    }
+
+
+def ai_settings_save(payload):
+    updates = {}
+    try:
+        if isinstance(payload.get("local_base_url"), str):
+            v = payload["local_base_url"].strip().rstrip("/")
+            if len(v) > 300 or (v and not re.match(r"^https?://", v, re.I)):
+                return {"ok": False, "error": "本地 AI 地址需以 http:// 或 https:// 开头，且不超过 300 字符"}
+            updates["ai_base_url"] = v
+        if isinstance(payload.get("cloud_base_url"), str):
+            v = payload["cloud_base_url"].strip().rstrip("/")
+            if len(v) > 300 or (v and not re.match(r"^https?://", v, re.I)):
+                return {"ok": False, "error": "云端 API 地址需以 http:// 或 https:// 开头，且不超过 300 字符"}
+            updates["ai_cloud_base_url"] = v
+        if payload.get("clear_api_key") is True:
+            updates["ai_cloud_api_key"] = ""
+        elif isinstance(payload.get("api_key"), str) and payload["api_key"].strip():
+            k = payload["api_key"].strip()
+            if len(k) > 300 or any(ch.isspace() for ch in k):
+                return {"ok": False, "error": "API Key 格式不正确（不能包含空白字符）"}
+            updates["ai_cloud_api_key"] = k
+        if isinstance(payload.get("model"), str):
+            m = payload["model"].strip()
+            if len(m) > 200:
+                return {"ok": False, "error": "默认模型名称过长"}
+            updates["ai_model"] = m
+        if isinstance(payload.get("system_prompt"), str):
+            sp = payload["system_prompt"]
+            if len(sp) > 8000:
+                return {"ok": False, "error": "系统提示词过长（上限 8000 字符）"}
+            updates["ai_system_prompt"] = sp.strip()
+        if updates:
+            _write_panel_config(updates)
+            _ai_cloud_cache["ts"] = 0.0
+    except OSError as e:
+        return {"ok": False, "error": "保存设置失败：%s" % e}
+    res = ai_settings_get()
+    res["message"] = "AI 设置已保存"
+    return res
+
+
 def ai_status():
     cfg = _ai_cfg()
     reachable = False
@@ -3670,7 +3767,8 @@ def ai_chat(payload):
         base_url, api_key, real_model, provider = _ai_resolve(cfg, model)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)[:200]}
-    sys_prompt = (
+    _custom_sp = _CFG.get("ai_system_prompt") if isinstance(_CFG.get("ai_system_prompt"), str) else ""
+    sys_prompt = _custom_sp.strip() or (
         "你是「宿主机资源监控」运维面板内置的 AI 助手。"
         "请用中文简洁准确地回答用户问题，必要时分点说明；给出服务器命令时务必谨慎并说明风险。"
     )
@@ -3783,7 +3881,8 @@ def ai_chat_stream(payload):
     except Exception as e:  # noqa: BLE001
         yield {"type": "error", "error": str(e)[:200]}
         return
-    sys_prompt = (
+    _custom_sp = _CFG.get("ai_system_prompt") if isinstance(_CFG.get("ai_system_prompt"), str) else ""
+    sys_prompt = _custom_sp.strip() or (
         "你是「宿主机资源监控」运维面板内置的 AI 助手。"
         "请用中文简洁准确地回答用户问题，必要时分点说明；给出服务器命令时务必谨慎并说明风险。"
     )
@@ -3903,6 +4002,8 @@ def ai_chat_stream(payload):
 
 
 def handle_get(path, query):
+    if path == "/api/ai/settings":
+        return ai_settings_get()
     if path == "/api/ai/status":
         return ai_status()
     if path == "/api/ai/search":
@@ -3969,6 +4070,8 @@ def handle_get(path, query):
 
 
 def handle_post(path, payload):
+    if path == "/api/ai/settings":
+        return ai_settings_save(payload)
     if path == "/api/files/index/warm":
         return _fm_index_warm(_norm(payload.get("path")) or "/")
     if path == "/api/files/index/refresh":

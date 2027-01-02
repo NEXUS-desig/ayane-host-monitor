@@ -1608,7 +1608,39 @@
   let aiBusy = false;
   try { aiHistory = JSON.parse(localStorage.getItem(AI_KEY) || "[]"); if (!Array.isArray(aiHistory)) aiHistory = []; } catch (e) { aiHistory = []; }
   function aiSave() { try { localStorage.setItem(AI_KEY, JSON.stringify(aiHistory.slice(-30))); } catch (e) {} }
-  loaders.ai = () => { aiLoad(); aiRender(); };
+  loaders.ai = () => { aiLoad(); aiRender(); aiLoadSettings(); };
+  async function aiLoadSettings() {
+    const j = await api("/api/ai/settings");
+    if (!j.ok) { toast(j.error || T("读取 AI 设置失败"), false); return; }
+    $("aiSetLocalBase").value = j.local_base_url || "";
+    $("aiSetCloudBase").value = j.cloud_base_url || "";
+    const keyEl = $("aiSetKey");
+    keyEl.value = "";
+    keyEl.placeholder = j.cloud_key_configured ? T("已配置（{mask}），留空保持不变", { mask: j.cloud_key_masked || "****" }) : T("未配置；填入 API Key 后保存");
+    $("aiSetClearKey").checked = false;
+    $("aiSetModel").value = j.model || "";
+    $("aiSetPrompt").value = j.system_prompt || "";
+    $("aiSetSub").textContent = j.cloud_key_configured ? T("云端 Key {mask}", { mask: j.cloud_key_masked || "" }) : T("未配置云端 Key");
+    $("aiSetHint").textContent = T("设置保存在服务器 config.json，保存后立即生效");
+  }
+  bind("aiSetReload", "click", () => aiLoadSettings());
+  bind("aiSetSave", "click", async () => {
+    const btn = $("aiSetSave");
+    const payload = {
+      local_base_url: $("aiSetLocalBase").value.trim(),
+      cloud_base_url: $("aiSetCloudBase").value.trim(),
+      model: $("aiSetModel").value.trim(),
+      system_prompt: $("aiSetPrompt").value,
+    };
+    const key = $("aiSetKey").value.trim();
+    if (key) payload.api_key = key;
+    if ($("aiSetClearKey").checked) payload.clear_api_key = true;
+    busy(btn, true, T("保存中…"));
+    const r = await post("/api/ai/settings", payload);
+    busy(btn, false);
+    toast(r.message || r.error || T(r.ok ? "AI 设置已保存" : "保存失败"), r.ok);
+    if (r.ok) { await aiLoadSettings(); $("aiSetHint").textContent = r.message || T("AI 设置已保存"); await aiLoad(); } else { $("aiSetHint").textContent = r.error || T("保存失败"); }
+  });
   async function aiLoad() {
     const j = await api("/api/ai/status");
     if (!j.ok) { toast(j.error || T("读取 AI 状态失败"), false); return; }
@@ -1618,12 +1650,14 @@
     sel.innerHTML = models.map((m) => '<option value="' + esc(m) + '">' + esc((String(m).indexOf("cloud/") === 0 ? "☁ " : "") + String(m).split("/").pop()) + "</option>").join("") || '<option value="">（未发现模型）</option>';
     const want = cur || j.model || (models[0] || "");
     if (want && Array.from(sel.options).some((o) => o.value === want)) sel.value = want;
+    const dl = $("aiSetModelList");
+    if (dl) dl.innerHTML = models.map((m) => '<option value="' + esc(m) + '"></option>').join("");
     const cloudReady = !!(j.cloud && j.cloud.configured && j.cloud.reachable);
     $("aiSub").innerHTML = j.reachable
       ? '<span class="badge ok"><i></i>' + esc(T("AI 在线")) + '</span> <span class="badge">' + esc(String(j.model || "").split("/").pop() || "model") + "</span>" + (cloudReady ? ' <span class="badge ok no-i18n"><i></i>☁ DeepSeek V4.1</span>' : "")
       : '<span class="badge bad"><i></i>' + esc(T("AI 不可用")) + "</span>";
     $("aiHint").textContent = j.reachable
-      ? T("本地模型运行在服务器本机（llama.cpp + DeepSeek-R1-1.5B，OpenAI 兼容 API），支持深度思考（展示推理过程）与联网搜索（Bing RSS 实时检索）。")
+      ? T("云端模型（☁）走 DeepSeek 官方 API，实测 deepseek-flash ≈130 tok/s、deepseek-v4-pro ≈78 tok/s（每秒远超 60 token）；本地模型受 CPU 限制（1.5B ≈19 tok/s，9B ≈2.5 tok/s）。可在上方「AI 设置」里随时修改 API 地址 / Key / 默认模型 / 系统提示词。")
       : T("无法连接本地 AI 服务（{url}）{err}：请确认 ayane-llm 服务已启动。", { url: j.base_url || "", err: j.error ? "：" + j.error : "" });
   }
   function aiRender() {
