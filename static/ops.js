@@ -1632,7 +1632,7 @@
     box.innerHTML = aiHistory.map((m) => {
       if (m.role === "user") return '<div class="ai-msg user">' + esc(m.content || "") + "</div>";
       let inner = "";
-      if (m.reasoning) inner += '<details><summary>' + esc(T("深度思考过程")) + "</summary><pre>" + esc(m.reasoning) + "</pre></details>";
+      if (m.reasoning) inner += '<details class="ai-think" open><summary>💭 ' + esc(T("思考过程")) + "</summary><pre>" + esc(m.reasoning) + "</pre></details>";
       if (m.searches && m.searches.length) {
         const blocks = m.searches.map((s) => {
           const items = (s.results || []).map((r) => '<li><a href="' + esc(r.url || "#") + '" target="_blank" rel="noopener noreferrer">' + esc(r.title || r.url || "") + "</a><div style=\"opacity:.75\">" + esc(r.snippet || "") + "</div></li>").join("");

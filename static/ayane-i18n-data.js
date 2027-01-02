@@ -601,6 +601,7 @@ window.AYANE_I18N = {
     "无法连接本地 AI 服务（{url}）{err}：请确认 ayane-llm 服务已启动。": ["Cannot reach local AI service ({url}){err}: make sure ayane-llm is running.", "ローカル AI サービス（{url}）に接続できません{err}：ayane-llm が起動しているか確認してください。"],
     "还没有对话，输入问题开始聊天吧。": ["No conversation yet — type a question to start.", "まだ会話がありません。質問を入力して開始してください。"],
     "深度思考过程": ["Reasoning process", "思考プロセス"],
+    "思考过程": ["Thinking process", "思考プロセス"],
     "联网搜索（{n} 次）": ["Web search ({n})", "Web 検索（{n} 回）"],
     "思考中…": ["Thinking…", "思考中…"],
     "正在思考…（深度思考 + 联网搜索可能需要几十秒）": ["Thinking… (deep thinking + web search may take a while)", "思考中…（深い思考 + Web 検索は数十秒かかる場合があります）"],
