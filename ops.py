@@ -3808,8 +3808,8 @@ def ai_chat(payload):
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)[:200]}
     model_ctx = _ai_model_ctx(cfg, real_model) if provider == "local" else 0
-    if provider == "local" and (not model_ctx or model_ctx > 2048):
-        model_ctx = 2048  # llama-server 以 -c 2048 启动，实际单请求上下文上限 2048 token
+    if provider == "local" and (not model_ctx or model_ctx > 4096):
+        model_ctx = 4096  # llama-server 以 -c 4096 启动，实际单请求上下文上限 4096 token
     small_ctx = 0 < model_ctx <= 1024
     _custom_sp = _CFG.get("ai_system_prompt") if isinstance(_CFG.get("ai_system_prompt"), str) else ""
     if provider == "local":
@@ -3894,14 +3894,14 @@ def ai_chat(payload):
     rag_sources = []
     if bool(payload.get("rag", False)) and not small_ctx:
         try:
-            rag_sources = rag_search(messages[-1]["content"], 4)
+            rag_sources = rag_search(messages[-1]["content"], 6)
         except Exception:  # noqa: BLE001
             rag_sources = []
         if rag_sources:
             rlines = ["【知识库参考资料（来自本机文档，可引用）】"]
             for i, r in enumerate(rag_sources, 1):
-                rlines.append("[%d] %s（%s）：%s" % (i, r.get("title") or "", r.get("src") or "", (r.get("text") or "")[:450].replace("\n", " ")))
-            sys_prompt += "\n\n" + "\n".join(rlines) + "\n请优先依据以上参考资料回答用户问题；若资料不足可结合已有知识说明。"
+                rlines.append("[%d] %s（%s）：%s" % (i, r.get("title") or "", r.get("src") or "", (r.get("text") or "")[:500].replace("\n", " ")))
+            sys_prompt += "\n\n" + "\n".join(rlines) + "\n请优先依据以上参考资料准确回答，并尽量注明参考编号 [n]；如果资料没有提到相关内容，请明确说明资料未提及，不要编造。"
             convo[0]["content"] = sys_prompt
     for rnd in range(rounds + 1):
         try:
@@ -3990,8 +3990,8 @@ def ai_chat_stream(payload):
         yield {"type": "error", "error": str(e)[:200]}
         return
     model_ctx = _ai_model_ctx(cfg, real_model) if provider == "local" else 0
-    if provider == "local" and (not model_ctx or model_ctx > 2048):
-        model_ctx = 2048  # llama-server 以 -c 2048 启动，实际单请求上下文上限 2048 token
+    if provider == "local" and (not model_ctx or model_ctx > 4096):
+        model_ctx = 4096  # llama-server 以 -c 4096 启动，实际单请求上下文上限 4096 token
     small_ctx = 0 < model_ctx <= 1024
     _custom_sp = _CFG.get("ai_system_prompt") if isinstance(_CFG.get("ai_system_prompt"), str) else ""
     if provider == "local":
@@ -4078,15 +4078,15 @@ def ai_chat_stream(payload):
     rag_sources = []
     if bool(payload.get("rag", False)) and not small_ctx:
         try:
-            rag_sources = rag_search(messages[-1]["content"], 4)
+            rag_sources = rag_search(messages[-1]["content"], 6)
         except Exception:  # noqa: BLE001
             rag_sources = []
         if rag_sources:
             yield {"type": "rag", "sources": rag_sources}
             rlines = ["【知识库参考资料（来自本机文档，可引用）】"]
             for i, r in enumerate(rag_sources, 1):
-                rlines.append("[%d] %s（%s）：%s" % (i, r.get("title") or "", r.get("src") or "", (r.get("text") or "")[:450].replace("\n", " ")))
-            sys_prompt += "\n\n" + "\n".join(rlines) + "\n请优先依据以上参考资料回答用户问题；若资料不足可结合已有知识说明。"
+                rlines.append("[%d] %s（%s）：%s" % (i, r.get("title") or "", r.get("src") or "", (r.get("text") or "")[:500].replace("\n", " ")))
+            sys_prompt += "\n\n" + "\n".join(rlines) + "\n请优先依据以上参考资料准确回答，并尽量注明参考编号 [n]；如果资料没有提到相关内容，请明确说明资料未提及，不要编造。"
             convo[0]["content"] = sys_prompt
     headers = {"Content-Type": "application/json"}
     if api_key:
