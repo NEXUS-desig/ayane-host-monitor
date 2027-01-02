@@ -3758,14 +3758,16 @@ def _ai_extract_reasoning(msg):
     return str(reasoning or "").strip(), str(content or "").strip()
 
 
-def _ai_call_model(cfg, base_url, api_key, model, messages, think, provider="local", max_tokens=None):
+def _ai_call_model(cfg, base_url, api_key, model, messages, think, provider="local", max_tokens=None, stop=None, temperature=None):
     headers = {"Authorization": "Bearer " + api_key} if api_key else None
     body = {"model": model, "messages": messages, "stream": False}
     if provider == "cloud":
         body["max_tokens"] = 4096
     else:
-        body["temperature"] = 0.5 if think else 0.6
+        body["temperature"] = temperature if temperature is not None else (0.5 if think else 0.6)
         body["max_tokens"] = int(max_tokens) if max_tokens else (1200 if think else 600)
+        if stop:
+            body["stop"] = list(stop)
     _, data = _http_json(base_url + "/chat/completions", payload=body, timeout=cfg["timeout"], headers=headers)
     choices = data.get("choices") or []
     if not choices:
@@ -3806,12 +3808,14 @@ def ai_chat(payload):
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)[:200]}
     model_ctx = _ai_model_ctx(cfg, real_model) if provider == "local" else 0
+    if provider == "local" and (not model_ctx or model_ctx > 2048):
+        model_ctx = 2048  # llama-server 以 -c 2048 启动，实际单请求上下文上限 2048 token
     small_ctx = 0 < model_ctx <= 1024
     _custom_sp = _CFG.get("ai_system_prompt") if isinstance(_CFG.get("ai_system_prompt"), str) else ""
     if provider == "local":
         if small_ctx:
-            # 极小上下文模型（如 Ayane-Tiny 256 tokens）：只保留极短提示与最后一句用户输入，避免 400 超长
-            sys_prompt = _custom_sp.strip()[:40]
+            # 极小上下文模型（如 Ayane-Tiny 256 tokens）：不带系统提示，只保留最后一句用户输入并保守截断，避免 400 超长
+            sys_prompt = ""
         else:
             # 本地小模型难以遵循 [[SEARCH]] 工具协议；联网搜索改为后端预搜索后把精简参考资料放进系统提示词
             sys_prompt = _custom_sp.strip() or "你是「宿主机资源监控」内置的 AI 助手，请用中文简洁准确地回答用户问题。"
@@ -3835,13 +3839,35 @@ def ai_chat(payload):
         sys_prompt += "\n深度思考模式：先简要推理再给出最终答案，回答保持简洁。"
     if small_ctx:
         last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
-        budget = max(12, int(model_ctx / 1.9) - len(sys_prompt) - 24)
+        budget = max(8, min(40, int((model_ctx - 110) / 3.0) - len(sys_prompt) - 8))
         messages = [{"role": "user", "content": last_user[:budget]}]
-    convo = [{"role": "system", "content": sys_prompt}] + messages
+    convo = ([{"role": "system", "content": sys_prompt}] if sys_prompt else []) + messages
     gen_max = None
     if small_ctx:
-        est_tok = int((len(sys_prompt) + 22 + sum(len(m["content"]) for m in messages)) * 1.9)
-        gen_max = max(16, min(180, model_ctx - est_tok - 8))
+        # 按最坏情况 3 token/字符（UTF-8 中文逐字节级 BPE）估算，确保不超上下文
+        est_tok = int((len(sys_prompt) + 18 + sum(len(m["content"]) for m in messages)) * 3.0)
+        gen_max = max(8, min(120, model_ctx - est_tok - 6))
+    elif provider == "local":
+        # 本地模型固定 2048 上下文：按保守估算（2.2 token/字符）裁剪历史/系统提示，避免超长 400
+        want = min(gen_max or (512 if think else 256), 512)
+        k = 2.2
+
+        def _est_tok(msgs):
+            return int(sum(len(m["content"]) for m in msgs) * k + len(msgs) * 8)
+
+        target = max(96, model_ctx - want - 24)
+        while len(convo) > 2 and _est_tok(convo) > target:
+            del convo[1]
+        if _est_tok(convo) > target and convo:
+            over = _est_tok(convo) - target
+            last = convo[-1]
+            last["content"] = last["content"][:max(24, len(last["content"]) - int(over / k) - 8)]
+        if _est_tok(convo) > target and convo and convo[0].get("role") == "system":
+            over = _est_tok(convo) - target
+            convo[0]["content"] = convo[0]["content"][:max(0, len(convo[0]["content"]) - int(over / k) - 8)]
+            if not convo[0]["content"]:
+                del convo[0]
+        gen_max = max(32, min(want, model_ctx - _est_tok(convo) - 12))
     t0 = time.time()
     searches = []
     reasoning_parts = []
@@ -3879,7 +3905,9 @@ def ai_chat(payload):
             convo[0]["content"] = sys_prompt
     for rnd in range(rounds + 1):
         try:
-            reasoning, content, usage = _ai_call_model(cfg, base_url, api_key, real_model, convo, think, provider, max_tokens=gen_max)
+            reasoning, content, usage = _ai_call_model(cfg, base_url, api_key, real_model, convo, think, provider, max_tokens=gen_max,
+                                                        stop=(["\n\nuser:", "\nuser:"] if small_ctx else None),
+                                                        temperature=(0.2 if small_ctx else None))
         except Exception as e:  # noqa: BLE001
             detail = str(e)[:200]
             if "timed out" in detail.lower() or "timeout" in detail.lower():
@@ -3962,12 +3990,14 @@ def ai_chat_stream(payload):
         yield {"type": "error", "error": str(e)[:200]}
         return
     model_ctx = _ai_model_ctx(cfg, real_model) if provider == "local" else 0
+    if provider == "local" and (not model_ctx or model_ctx > 2048):
+        model_ctx = 2048  # llama-server 以 -c 2048 启动，实际单请求上下文上限 2048 token
     small_ctx = 0 < model_ctx <= 1024
     _custom_sp = _CFG.get("ai_system_prompt") if isinstance(_CFG.get("ai_system_prompt"), str) else ""
     if provider == "local":
         if small_ctx:
-            # 极小上下文模型（如 Ayane-Tiny 256 tokens）：只保留极短提示与最后一句用户输入，避免 400 超长
-            sys_prompt = _custom_sp.strip()[:40]
+            # 极小上下文模型（如 Ayane-Tiny 256 tokens）：不带系统提示，只保留最后一句用户输入并保守截断，避免 400 超长
+            sys_prompt = ""
         else:
             # 本地小模型难以遵循 [[SEARCH]] 工具协议；联网搜索改为后端预搜索后把精简参考资料放进系统提示词
             sys_prompt = _custom_sp.strip() or "你是「宿主机资源监控」内置的 AI 助手，请用中文简洁准确地回答用户问题。"
@@ -3991,13 +4021,35 @@ def ai_chat_stream(payload):
         sys_prompt += "\n深度思考模式：先简要推理再给出最终答案，回答保持简洁。"
     if small_ctx:
         last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
-        budget = max(12, int(model_ctx / 1.9) - len(sys_prompt) - 24)
+        budget = max(8, min(40, int((model_ctx - 110) / 3.0) - len(sys_prompt) - 8))
         messages = [{"role": "user", "content": last_user[:budget]}]
-    convo = [{"role": "system", "content": sys_prompt}] + messages
+    convo = ([{"role": "system", "content": sys_prompt}] if sys_prompt else []) + messages
     gen_max = None
     if small_ctx:
-        est_tok = int((len(sys_prompt) + 22 + sum(len(m["content"]) for m in messages)) * 1.9)
-        gen_max = max(16, min(180, model_ctx - est_tok - 8))
+        # 按最坏情况 3 token/字符（UTF-8 中文逐字节级 BPE）估算，确保不超上下文
+        est_tok = int((len(sys_prompt) + 18 + sum(len(m["content"]) for m in messages)) * 3.0)
+        gen_max = max(8, min(120, model_ctx - est_tok - 6))
+    elif provider == "local":
+        # 本地模型固定 2048 上下文：按保守估算（2.2 token/字符）裁剪历史/系统提示，避免超长 400
+        want = min(gen_max or (512 if think else 256), 512)
+        k = 2.2
+
+        def _est_tok(msgs):
+            return int(sum(len(m["content"]) for m in msgs) * k + len(msgs) * 8)
+
+        target = max(96, model_ctx - want - 24)
+        while len(convo) > 2 and _est_tok(convo) > target:
+            del convo[1]
+        if _est_tok(convo) > target and convo:
+            over = _est_tok(convo) - target
+            last = convo[-1]
+            last["content"] = last["content"][:max(24, len(last["content"]) - int(over / k) - 8)]
+        if _est_tok(convo) > target and convo and convo[0].get("role") == "system":
+            over = _est_tok(convo) - target
+            convo[0]["content"] = convo[0]["content"][:max(0, len(convo[0]["content"]) - int(over / k) - 8)]
+            if not convo[0]["content"]:
+                del convo[0]
+        gen_max = max(32, min(want, model_ctx - _est_tok(convo) - 12))
     t0 = time.time()
     searches = []
     reasoning_parts = []
@@ -4046,7 +4098,10 @@ def ai_chat_stream(payload):
             body = {"model": real_model, "messages": convo, "stream": True, "max_tokens": 4096}
         else:
             body = {"model": real_model, "messages": convo,
-                    "temperature": 0.5 if think else 0.6, "max_tokens": gen_max or (1200 if think else 600), "stream": True}
+                    "temperature": 0.2 if small_ctx else (0.5 if think else 0.6),
+                    "max_tokens": gen_max or (1200 if think else 600), "stream": True}
+            if small_ctx:
+                body["stop"] = ["\n\nuser:", "\nuser:"]
         req = urllib.request.Request(base_url + "/chat/completions", data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=cfg["timeout"]) as resp:
