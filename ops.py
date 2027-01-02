@@ -2,6 +2,7 @@
 import base64
 import grp
 import hashlib
+import html as html_lib
 import ipaddress
 import json
 import os
@@ -15,6 +16,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from urllib.parse import quote, unquote, urlsplit
 
@@ -3132,7 +3134,420 @@ def frp_node_delete(node_id):
     return {"ok": True, "id": node["id"], "message": "节点「%s」已删除" % node["name"]}
 
 
+# ---------------------------------------------------------------- 恶意脚本守护 (ayane-script-guard)
+
+GUARD_DEFAULT_SCRIPT = "/usr/local/sbin/ayane-script-guard.py"
+GUARD_DEFAULT_CONFIG = "/etc/ayane-script-guard/config.json"
+
+
+def _guard_paths():
+    def pick(key, default):
+        v = _CFG.get(key)
+        return v.strip() if isinstance(v, str) and v.strip() else default
+    script = pick("guard_script", GUARD_DEFAULT_SCRIPT)
+    cfg_path = pick("guard_config", GUARD_DEFAULT_CONFIG)
+    cfg = _read_json(cfg_path, {})
+    if not isinstance(cfg, dict):
+        cfg = {}
+    state_dir = cfg.get("state_dir") or "/var/lib/ayane-script-guard"
+    log_dir = cfg.get("log_dir") or "/var/log/ayane-script-guard"
+    q_dir = cfg.get("quarantine_dir") or os.path.join(state_dir, "quarantine")
+    return script, cfg_path, cfg, state_dir, log_dir, q_dir
+
+
+def _svc_state(name):
+    out, _, rc = run(["systemctl", "is-active", name], timeout=5)
+    text = (out or "").strip()
+    return text if text else ("active" if rc == 0 else "unknown")
+
+
+def _svc_enabled(name):
+    out, _, _ = run(["systemctl", "is-enabled", name], timeout=5)
+    return (out or "").strip()
+
+
+def _tail_jsonl(path, limit=100):
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 100
+    limit = max(1, min(500, limit))
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 1024 * 1024))
+            data = f.read()
+    except OSError:
+        return []
+    out = []
+    for line in data.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            out.append(rec)
+    return out[-limit:][::-1]
+
+
+def guard_status():
+    script, cfg_path, cfg, state_dir, log_dir, q_dir = _guard_paths()
+    st = _read_json(os.path.join(state_dir, "status.json"), {})
+    if not isinstance(st, dict):
+        st = {}
+    alerts_total = 0
+    try:
+        with open(os.path.join(log_dir, "alerts.jsonl"), "r", encoding="utf-8") as f:
+            alerts_total = sum(1 for _ in f)
+    except OSError:
+        pass
+    q_count = 0
+    try:
+        with open(os.path.join(q_dir, "manifest.jsonl"), "r", encoding="utf-8") as f:
+            q_count = sum(1 for _ in f)
+    except OSError:
+        pass
+    clam_log = "/var/log/ayane-clamav/scan.log"
+    clam_tail = _tail_text(clam_log, max_bytes=4096, lines=8) if os.path.isfile(clam_log) else ""
+    return {
+        "ok": True,
+        "version": st.get("version") or "",
+        "service": _svc_state("ayane-script-guard"),
+        "service_enabled": _svc_enabled("ayane-script-guard"),
+        "ts": st.get("ts") or "",
+        "duration_ms": st.get("duration_ms") or 0,
+        "interval": st.get("interval") or cfg.get("interval") or 60,
+        "alerts_total": alerts_total,
+        "quarantine_total": q_count,
+        "last_cycle": st.get("last_cycle") or {},
+        "watch_dirs": st.get("watch_dirs") or cfg.get("watch_dirs") or [],
+        "tmp_dirs": st.get("tmp_dirs") or cfg.get("tmp_dirs") or [],
+        "auto_quarantine": bool(cfg.get("auto_quarantine", True)),
+        "script": script,
+        "config": cfg_path,
+        "script_exists": os.path.isfile(script),
+        "freshclam": _svc_state("clamav-freshclam"),
+        "clamav_daemon": _svc_state("clamav-daemon"),
+        "clamav_last_scan": clam_tail,
+    }
+
+
+def guard_alerts(limit=100):
+    _, _, _, _, log_dir, _ = _guard_paths()
+    items = _tail_jsonl(os.path.join(log_dir, "alerts.jsonl"), limit)
+    return {"ok": True, "items": items, "total": len(items)}
+
+
+def guard_quarantine(limit=100):
+    _, _, _, _, _, q_dir = _guard_paths()
+    items = _tail_jsonl(os.path.join(q_dir, "manifest.jsonl"), limit)
+    return {"ok": True, "items": items, "total": len(items)}
+
+
+def guard_scan():
+    script, cfg_path, _, _, _, _ = _guard_paths()
+    if not os.path.isfile(script):
+        return {"ok": False, "error": "未找到守护脚本：%s" % script}
+    out, err, rc = run(["python3", script, "--once", "--json", "--config", cfg_path], timeout=240)
+    data = None
+    for line in reversed((out or "").strip().splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                data = json.loads(line)
+                break
+            except ValueError:
+                continue
+    if rc != 0 or data is None:
+        detail = ((err or "") + " " + (out or "")).strip()[:400]
+        return {"ok": False, "error": "扫描失败：%s" % (detail or ("退出码 %d" % rc))}
+    new_alerts = data.get("new_alerts") or []
+    return {"ok": True, "result": data, "new_alerts": new_alerts,
+            "message": "扫描完成：用时 %sms，新增告警 %d 条，隔离 %d 个文件" % (data.get("duration_ms", 0), len(new_alerts), data.get("quarantined", 0))}
+
+
+def guard_clear():
+    _, _, _, _, log_dir, _ = _guard_paths()
+    path = os.path.join(log_dir, "alerts.jsonl")
+    if not os.path.isfile(path):
+        return {"ok": True, "message": "没有需要清除的告警"}
+    arch = path + ".archived-" + time.strftime("%Y%m%d-%H%M%S")
+    try:
+        os.replace(path, arch)
+    except OSError as e:
+        return {"ok": False, "error": "清除告警失败：%s" % e}
+    return {"ok": True, "message": "告警记录已清空（已归档到 %s）" % arch}
+
+
+# ---------------------------------------------------------------- 本地 AI 助手 (llama.cpp OpenAI API)
+
+AI_DEFAULT_BASE = "http://127.0.0.1:8080/v1"
+AI_DEFAULT_TIMEOUT = 300
+AI_SEARCH_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+
+
+def _ai_cfg():
+    def pick(key, default):
+        v = _CFG.get(key)
+        return v.strip() if isinstance(v, str) and v.strip() else default
+    try:
+        timeout = int(_CFG.get("ai_timeout") or AI_DEFAULT_TIMEOUT)
+    except (TypeError, ValueError):
+        timeout = AI_DEFAULT_TIMEOUT
+    try:
+        results = int(_CFG.get("ai_search_results") or 5)
+    except (TypeError, ValueError):
+        results = 5
+    try:
+        rounds = int(_CFG.get("ai_max_rounds") or 3)
+    except (TypeError, ValueError):
+        rounds = 3
+    return {
+        "base_url": pick("ai_base_url", AI_DEFAULT_BASE).rstrip("/"),
+        "api_key": _CFG.get("ai_api_key") if isinstance(_CFG.get("ai_api_key"), str) else "",
+        "model": pick("ai_model", ""),
+        "timeout": max(30, min(1200, timeout)),
+        "search_results": max(1, min(10, results)),
+        "max_rounds": max(1, min(5, rounds)),
+    }
+
+
+def _http_json(url, payload=None, timeout=30, headers=None):
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    h = {"Content-Type": "application/json", "Accept": "application/json"}
+    if headers:
+        h.update(headers)
+    req = urllib.request.Request(url, data=data, headers=h, method="POST" if data is not None else "GET")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read().decode("utf-8", "replace")
+        return r.status, (json.loads(raw) if raw.strip() else {})
+
+
+def _ai_models(cfg=None):
+    cfg = cfg or _ai_cfg()
+    headers = {"Authorization": "Bearer " + cfg["api_key"]} if cfg["api_key"] else None
+    status, data = _http_json(cfg["base_url"] + "/models", timeout=8, headers=headers)
+    ids = []
+    for m in (data.get("data") or data.get("models") or []):
+        if isinstance(m, dict):
+            mid = m.get("id") or m.get("name") or m.get("model") or ""
+            if mid:
+                ids.append(str(mid))
+    return ids
+
+
+def ai_status():
+    cfg = _ai_cfg()
+    reachable = False
+    models = []
+    err = ""
+    try:
+        models = _ai_models(cfg)
+        reachable = True
+    except Exception as e:  # noqa: BLE001
+        err = str(e)[:200]
+    return {
+        "ok": True,
+        "reachable": reachable,
+        "error": err,
+        "base_url": cfg["base_url"],
+        "model": cfg["model"] or (models[0] if models else ""),
+        "models": models,
+        "service": _svc_state("ayane-llm"),
+        "search_engine": "bing-rss",
+        "search_enabled": True,
+        "timeout": cfg["timeout"],
+    }
+
+
+def _strip_html(text):
+    text = re.sub(r"<[^>]+>", " ", text or "")
+    return re.sub(r"\s+", " ", html_lib.unescape(text)).strip()
+
+
+def web_search(query, max_results=5):
+    q = str(query or "").strip()[:200]
+    if not q:
+        return {"ok": False, "error": "搜索关键词为空", "query": "", "results": []}
+    max_results = max(1, min(10, int(max_results or 5)))
+    url = "https://www.bing.com/search?format=rss&setlang=zh-CN&count=%d&q=%s" % (max_results, quote(q))
+    results = []
+    last_err = ""
+    for attempt_url in (url, "https://cn.bing.com/search?format=rss&setlang=zh-CN&count=%d&q=%s" % (max_results, quote(q))):
+        try:
+            req = urllib.request.Request(attempt_url, headers={"User-Agent": AI_SEARCH_UA, "Accept": "application/rss+xml, application/xml, text/xml, */*"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                raw = r.read(2 * 1024 * 1024)
+            root = ET.fromstring(raw)
+            items = []
+            for it in root.iter("item"):
+                title = _strip_html(it.findtext("title") or "")
+                link = (it.findtext("link") or "").strip()
+                desc = _strip_html(it.findtext("description") or "")
+                if link and not link.startswith(("http://", "https://")):
+                    continue
+                if title or desc:
+                    items.append({"title": title[:200], "url": link[:500], "snippet": desc[:500]})
+                if len(items) >= max_results:
+                    break
+            if items:
+                results = items
+                break
+            last_err = "没有搜索到结果"
+        except Exception as e:  # noqa: BLE001
+            last_err = str(e)[:160]
+            continue
+    return {"ok": bool(results), "query": q, "engine": "bing-rss", "results": results, "error": "" if results else (last_err or "搜索失败")}
+
+
+def _ai_extract_reasoning(msg):
+    reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
+    content = msg.get("content") or ""
+    if isinstance(content, list):
+        content = "".join(str(x.get("text", "")) for x in content if isinstance(x, dict))
+    if not reasoning and " thinking" in content and "<｜end▁of▁thinking｜>" in content:
+        parts = re.findall(r"(?s) thinking(.*?)<｜end▁of▁thinking｜>", content)
+        reasoning = "\n".join(p.strip() for p in parts if p.strip())
+        content = re.sub(r"(?s) thinking.*?<｜end▁of▁thinking｜>", "", content).strip()
+    return str(reasoning or "").strip(), str(content or "").strip()
+
+
+def _ai_call_model(cfg, model, messages, think):
+    headers = {"Authorization": "Bearer " + cfg["api_key"]} if cfg["api_key"] else None
+    body = {
+        "model": model or cfg["model"] or "local",
+        "messages": messages,
+        "temperature": 0.6 if think else 0.7,
+        "max_tokens": 1200 if think else 600,
+        "stream": False,
+    }
+    _, data = _http_json(cfg["base_url"] + "/chat/completions", payload=body, timeout=cfg["timeout"], headers=headers)
+    choices = data.get("choices") or []
+    if not choices:
+        raise RuntimeError("模型没有返回 choices")
+    msg = choices[0].get("message") or {}
+    reasoning, content = _ai_extract_reasoning(msg)
+    return reasoning, content, data.get("usage") or {}
+
+
+def ai_chat(payload):
+    cfg = _ai_cfg()
+    raw_msgs = payload.get("messages")
+    if not isinstance(raw_msgs, list) or not raw_msgs:
+        return {"ok": False, "error": "messages 不能为空"}
+    messages = []
+    for m in raw_msgs[-20:]:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "user")
+        if role not in ("user", "assistant"):
+            continue
+        content = str(m.get("content") or "")[:8000]
+        if content.strip():
+            messages.append({"role": role, "content": content})
+    if not messages:
+        return {"ok": False, "error": "没有有效的对话内容"}
+    think = bool(payload.get("think", True))
+    search = bool(payload.get("search", True))
+    model = str(payload.get("model") or cfg["model"] or "").strip()
+    try:
+        if not model:
+            ids = _ai_models(cfg)
+            model = ids[0] if ids else "local"
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "无法连接本地 AI 服务（%s）：%s" % (cfg["base_url"], str(e)[:160])}
+    sys_prompt = (
+        "你是「宿主机资源监控」运维面板内置的本地 AI 助手（llama.cpp + DeepSeek-R1-1.5B）。"
+        "请用中文简洁准确地回答用户问题，必要时分点说明；给出服务器命令时务必谨慎并说明风险。"
+    )
+    if search:
+        sys_prompt += (
+            "\n你可以联网搜索：当你需要实时或未知信息时，只输出一行搜索指令，格式严格为 [[SEARCH: 搜索关键词]]，"
+            "不要额外解释；系统会把搜索结果发给你，你再据此回答。不需要搜索时直接回答，不要输出 [[SEARCH]]。"
+        )
+    else:
+        sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答，不要输出 [[SEARCH]]。"
+    if think:
+        sys_prompt += "\n深度思考模式：先简要推理再给出最终答案，回答保持简洁。"
+    convo = [{"role": "system", "content": sys_prompt}] + messages
+    t0 = time.time()
+    searches = []
+    reasoning_parts = []
+    usage_total = {}
+    final_reply = ""
+    rounds = cfg["max_rounds"] if search else 0
+    if search:
+        q0 = re.sub(r"\s+", " ", messages[-1]["content"]).strip()[:120]
+        res0 = web_search(q0, cfg["search_results"])
+        searches.append(res0)
+        if res0.get("results"):
+            slines = ["【自动联网搜索：%s】" % q0]
+            for i, it in enumerate(res0["results"], 1):
+                slines.append("%d. %s\n   %s\n   %s" % (i, it["title"], it["url"], it["snippet"]))
+            convo.append({"role": "user", "content": "系统已自动执行联网搜索，结果如下：\n\n" + "\n".join(slines) +
+                          "\n\n请基于以上搜索结果回答我上面的问题；如仍需更多信息可输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要输出 [[SEARCH]]）。"})
+    for rnd in range(rounds + 1):
+        try:
+            reasoning, content, usage = _ai_call_model(cfg, model, convo, think)
+        except Exception as e:  # noqa: BLE001
+            detail = str(e)[:200]
+            if "timed out" in detail.lower() or "timeout" in detail.lower():
+                detail = "请求超时（%ss）" % cfg["timeout"]
+            return {"ok": False, "error": "模型调用失败：%s" % detail}
+        if reasoning:
+            reasoning_parts.append(reasoning)
+        if usage:
+            for k, v in usage.items():
+                if isinstance(v, int):
+                    usage_total[k] = usage_total.get(k, 0) + v
+        queries = re.findall(r"\[\[\s*SEARCH\s*[:：]\s*([^\]\n]{1,120})\]\]", content, re.I)
+        if search and rnd < rounds and queries:
+            convo.append({"role": "assistant", "content": content})
+            blocks = []
+            for q in queries[:2]:
+                res = web_search(q, cfg["search_results"])
+                searches.append(res)
+                if res.get("results"):
+                    lines = ["【搜索：%s】" % q]
+                    for i, it in enumerate(res["results"], 1):
+                        lines.append("%d. %s\n   %s\n   %s" % (i, it["title"], it["url"], it["snippet"]))
+                    blocks.append("\n".join(lines))
+                else:
+                    blocks.append("【搜索：%s】未找到结果（%s）" % (q, res.get("error") or ""))
+            convo.append({"role": "user", "content": "系统已执行联网搜索，结果如下：\n\n" + "\n\n".join(blocks) +
+                          "\n\n请基于以上搜索结果回答我最初的问题；若还需要更多信息可继续输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要再输出 [[SEARCH]]）。"})
+            continue
+        final_reply = re.sub(r"\[\[\s*SEARCH\s*[:：][^\]]*\]\]", "", content, flags=re.I).strip()
+        if final_reply or reasoning:
+            break
+    if not final_reply:
+        final_reply = "（模型没有返回内容，请重试或换一种问法）"
+    return {
+        "ok": True,
+        "reply": final_reply,
+        "reasoning": "\n\n".join(p for p in reasoning_parts if p),
+        "searches": [{"query": s.get("query", ""), "ok": s.get("ok", False), "results": (s.get("results") or [])[:6]} for s in searches],
+        "model": model,
+        "elapsed_ms": int((time.time() - t0) * 1000),
+        "usage": usage_total,
+    }
+
+
 def handle_get(path, query):
+    if path == "/api/ai/status":
+        return ai_status()
+    if path == "/api/ai/search":
+        return web_search(_q(query, "q", ""), _q(query, "limit", "5"))
+    if path == "/api/guard/status":
+        return guard_status()
+    if path == "/api/guard/alerts":
+        return guard_alerts(_q(query, "limit", "100"))
+    if path == "/api/guard/quarantine":
+        return guard_quarantine(_q(query, "limit", "100"))
     if path == "/api/frp/nodes":
         return frp_nodes_status()
     if path == "/api/frp/status":
@@ -3187,6 +3602,12 @@ def handle_get(path, query):
 
 
 def handle_post(path, payload):
+    if path == "/api/ai/chat":
+        return ai_chat(payload)
+    if path == "/api/guard/scan":
+        return guard_scan()
+    if path == "/api/guard/clear":
+        return guard_clear()
     if path == "/api/frp/nodes/create":
         return frp_node_create(payload.get("name"), payload.get("format") or "toml")
     if path == "/api/frp/nodes/delete":

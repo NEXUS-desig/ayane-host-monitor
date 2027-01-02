@@ -42,6 +42,17 @@ Docker / libvirt 虚拟机启停、海外 IP 拦截（nftables）与数据库备
 - **磁盘网络**：磁盘/块设备/网卡/监听端口（端口搜索）信息
 - **自动纠错**：失败 systemd 单元、磁盘占用、可用内存等自检项，支持一键修复（reset-failed / 重启、apt clean、释放页缓存等）
 - **网页 SSH 终端**：右上角「SSH 控制台」，WebSocket + PTY 直连本机 shell，一次性短期令牌鉴权
+- **AI 助手（本地大模型）**：服务器本机运行 `llama.cpp` `llama-server`（`deploy/ayane-llm.service`）加载 DeepSeek-R1-Distill-Qwen-1.5B（Q4_K_M），暴露 OpenAI 兼容 API（`http://127.0.0.1:8080/v1`）
+  - 面板「AI 助手」页：多轮对话（历史存浏览器 localStorage）、模型选择、**深度思考**（展示模型 `reasoning_content` 推理过程）、**联网搜索**（模型输出 `[[SEARCH: 关键词]]` 时后端用 Bing RSS 检索并回填结果再回答，最多 3 轮）
+  - 接口：`GET /api/ai/status`、`GET /api/ai/search?q=&limit=`、`POST /api/ai/chat {messages, model?, think?, search?}`；`config.json` 可配 `ai_base_url`（默认 `http://127.0.0.1:8080/v1`）、`ai_api_key`、`ai_model`、`ai_timeout`、`ai_search_results`、`ai_max_rounds`
+- **安全守护（恶意脚本防护）**：`tools/ayane-script-guard.py`（零依赖 Python 守护，systemd 常驻，默认每 60 秒扫描）
+  - WebShell 扫描：网站目录脚本文件（php/jsp/asp/py/sh…）命中一句话木马 / 命令执行 / 混淆解码等特征 → 告警并自动隔离
+  - 临时目录监控：`/tmp` `/var/tmp` `/dev/shm` 中的脚本与可执行文件，命中下载执行（curl|sh）、反弹 shell、crontab 注入、挖矿特征等 → 告警并自动隔离
+  - 持久化监控：cron / systemd 单元 / 启动脚本 / profile / authorized_keys 基线比对，新增或篡改 → 告警
+  - 进程监控：临时目录运行的可执行进程、反弹 shell、常见挖矿进程名 → 告警
+  - 面板「安全守护」页：守护状态、告警记录、隔离区（含 SHA-256）、立即扫描 / 清空告警（归档）
+  - ClamAV：`clamav-freshclam` 保持病毒库更新，`ayane-clamav-scan.timer` 每天 04:30 用 `clamscan` 扫描网站目录与 MCSM 插件目录，命中文件移入隔离区
+  - 接口：`GET /api/guard/status|alerts|quarantine`、`POST /api/guard/scan|clear`
 - **FRP 穿透（frpc，多节点 / 多格式）**：
   - **多节点**：可新建多个节点（每个节点 = 一份独立配置文件 + 独立 frpc 进程 + 独立日志），同时连接不同的 FRPS 服务器、各自启停互不影响；
     默认节点沿用 `frpc_config` / `frpc_log`，新节点配置存于默认配置同目录的 `nodes/<id>.<ext>`、日志为 `ayane-frpc-<id>.log`；节点注册表在 `state/frp_nodes.json`

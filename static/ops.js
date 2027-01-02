@@ -1482,6 +1482,173 @@
     rd.readAsText(f, "utf-8");
   });
 
+  /* ---------------- 恶意脚本守护 ---------------- */
+  loaders.guard = () => gdLoad();
+  async function gdLoad() {
+    const j = await api("/api/guard/status");
+    if (!j.ok) { toast(j.error || T("读取守护状态失败"), false); return; }
+    const lc = j.last_cycle || {};
+    const cnt = lc.counts || {};
+    const svcOk = j.service === "active";
+    $("gdSub").innerHTML = svcOk ? '<span class="badge ok"><i></i>' + esc(T("守护运行中")) + "</span>" : '<span class="badge bad"><i></i>' + esc(T("守护未运行")) + "</span>";
+    const clamLast = String(j.clamav_last_scan || "").trim().split("\n").filter(Boolean).pop() || "—";
+    const rows = [
+      [T("守护服务"), (j.service || "unknown") + (j.service_enabled ? " / " + j.service_enabled : "")],
+      [T("上次扫描"), j.ts || "—"],
+      [T("扫描用时 / 间隔"), (j.duration_ms || 0) + " ms / " + (j.interval || 60) + "s"],
+      [T("告警总数"), j.alerts_total || 0],
+      [T("隔离文件数"), j.quarantine_total || 0],
+      [T("上一轮结果"), T("新增告警 {a} · 隔离 {q}", { a: lc.new_alerts || 0, q: lc.quarantined || 0 })],
+      [T("分类计数"), T("WebShell {w} · 临时脚本 {t} · 持久化 {p} · 进程 {c}", { w: cnt.webshell || 0, t: cnt.tmp || 0, p: cnt.persist || 0, c: cnt.process || 0 })],
+      [T("自动隔离"), j.auto_quarantine ? T("已开启") : T("关闭（仅告警）")],
+      [T("监控目录"), (j.watch_dirs || []).join(", ") || "—"],
+      [T("临时目录"), (j.tmp_dirs || []).join(", ") || "—"],
+      [T("ClamAV 病毒库服务"), (j.freshclam || "—") + (j.clamav_last_scan ? " · " + clamLast : "")],
+      [T("守护脚本"), j.script || "—"],
+    ];
+    $("gdInfo").innerHTML = rows.map((r) => '<div class="kv"><span>' + esc(r[0]) + '</span><b class="no-i18n">' + esc(String(r[1])) + "</b></div>").join("");
+    gdLoadAlerts();
+    gdLoadQ();
+  }
+  async function gdLoadAlerts() {
+    const j = await api("/api/guard/alerts?limit=100");
+    if (!j.ok) return;
+    const items = j.items || [];
+    $("gdAlertsSub").textContent = T("最近 {n} 条", { n: items.length });
+    const typeLabel = { webshell: T("WebShell"), tmp: T("临时脚本"), persist: T("持久化配置"), process: T("可疑进程") };
+    const sevLabel = { high: T("高"), medium: T("中") };
+    $("gdAlerts").innerHTML = items.map((a) => {
+      const act = String(a.action || "");
+      const actText = act === "quarantined" ? T("已隔离") : (act.indexOf("failed") === 0 ? T("隔离失败") : T("仅告警"));
+      const sevCls = a.severity === "high" ? "bad" : "warn";
+      return '<tr><td class="no-i18n">' + esc(String(a.ts || "").replace("T", " ").slice(0, 19)) + "</td><td>" + esc(typeLabel[a.type] || a.type) + '</td><td><span class="badge ' + sevCls + '">' + esc(sevLabel[a.severity] || a.severity) +
+        '</span></td><td class="mono no-i18n" style="word-break:break-all">' + esc(a.path || "") + "</td><td>" + esc(a.detail || "") + "</td><td>" + esc(actText) + "</td></tr>";
+    }).join("") || '<tr><td colspan="6"><div class="empty">' + esc(T("暂无告警，一切正常")) + "</div></td></tr>";
+  }
+  async function gdLoadQ() {
+    const j = await api("/api/guard/quarantine?limit=100");
+    if (!j.ok) return;
+    const items = j.items || [];
+    $("gdQSub").textContent = T("最近 {n} 条", { n: items.length });
+    $("gdQ").innerHTML = items.map((q) => '<tr><td class="no-i18n">' + esc(String(q.ts || "").replace("T", " ").slice(0, 19)) + '</td><td class="mono no-i18n" style="word-break:break-all">' + esc(q.original_path || "") +
+      '</td><td class="mono no-i18n" style="word-break:break-all">' + esc(q.quarantine_path || "") + "</td><td>" + esc(q.reason || "") + '</td><td class="mono no-i18n">' + esc(String(q.sha256 || "").slice(0, 16)) + "…</td></tr>").join("") ||
+      '<tr><td colspan="5"><div class="empty">' + esc(T("隔离区为空")) + "</div></td></tr>";
+  }
+  bind("gdRefresh", "click", () => gdLoad());
+  bind("gdScan", "click", async () => {
+    const btn = $("gdScan");
+    busy(btn, true, T("扫描中…"));
+    const r = await post("/api/guard/scan", {});
+    busy(btn, false);
+    toast(r.message || r.error || T(r.ok ? "扫描完成" : "扫描失败"), r.ok);
+    gdLoad();
+  });
+  bind("gdClear", "click", async () => {
+    if (!(await uiConfirm(T("确定清空告警记录吗？告警文件会归档保存，不会删除隔离区文件。"), { okText: T("清空") }))) return;
+    const btn = $("gdClear");
+    busy(btn, true, T("处理中…"));
+    const r = await post("/api/guard/clear", {});
+    busy(btn, false);
+    toast(r.message || r.error || T(r.ok ? "已清空" : "操作失败"), r.ok);
+    gdLoad();
+  });
+
+  /* ---------------- 本地 AI 助手 ---------------- */
+  const AI_KEY = "hm_ai_history_v1";
+  let aiHistory = [];
+  let aiBusy = false;
+  try { aiHistory = JSON.parse(localStorage.getItem(AI_KEY) || "[]"); if (!Array.isArray(aiHistory)) aiHistory = []; } catch (e) { aiHistory = []; }
+  function aiSave() { try { localStorage.setItem(AI_KEY, JSON.stringify(aiHistory.slice(-30))); } catch (e) {} }
+  loaders.ai = () => { aiLoad(); aiRender(); };
+  async function aiLoad() {
+    const j = await api("/api/ai/status");
+    if (!j.ok) { toast(j.error || T("读取 AI 状态失败"), false); return; }
+    const sel = $("aiModel");
+    const cur = sel.value || "";
+    const models = j.models || [];
+    sel.innerHTML = models.map((m) => '<option value="' + esc(m) + '">' + esc(String(m).split("/").pop()) + "</option>").join("") || '<option value="">（未发现模型）</option>';
+    const want = cur || j.model || (models[0] || "");
+    if (want && Array.from(sel.options).some((o) => o.value === want)) sel.value = want;
+    $("aiSub").innerHTML = j.reachable
+      ? '<span class="badge ok"><i></i>' + esc(T("本地 AI 在线")) + '</span> <span class="badge">' + esc(String(j.model || "").split("/").pop() || "model") + "</span>"
+      : '<span class="badge bad"><i></i>' + esc(T("本地 AI 不可用")) + "</span>";
+    $("aiHint").textContent = j.reachable
+      ? T("本地模型运行在服务器本机（llama.cpp + DeepSeek-R1-1.5B，OpenAI 兼容 API），支持深度思考（展示推理过程）与联网搜索（Bing RSS 实时检索）。")
+      : T("无法连接本地 AI 服务（{url}）{err}：请确认 ayane-llm 服务已启动。", { url: j.base_url || "", err: j.error ? "：" + j.error : "" });
+  }
+  function aiRender() {
+    const box = $("aiLog");
+    if (!box) return;
+    if (!aiHistory.length) { box.innerHTML = '<div class="ai-empty">' + esc(T("还没有对话，输入问题开始聊天吧。")) + "</div>"; return; }
+    box.innerHTML = aiHistory.map((m) => {
+      if (m.role === "user") return '<div class="ai-msg user">' + esc(m.content || "") + "</div>";
+      let inner = "";
+      if (m.reasoning) inner += '<details><summary>' + esc(T("深度思考过程")) + "</summary><pre>" + esc(m.reasoning) + "</pre></details>";
+      if (m.searches && m.searches.length) {
+        const blocks = m.searches.map((s) => {
+          const items = (s.results || []).map((r) => '<li><a href="' + esc(r.url || "#") + '" target="_blank" rel="noopener noreferrer">' + esc(r.title || r.url || "") + "</a><div style=\"opacity:.75\">" + esc(r.snippet || "") + "</div></li>").join("");
+          return "<div><b>🔎 " + esc(s.query || "") + "</b><ol class=\"ai-src\">" + items + "</ol></div>";
+        }).join("");
+        inner += '<details><summary>' + esc(T("联网搜索（{n} 次）", { n: m.searches.length })) + "</summary>" + blocks + "</details>";
+      }
+      inner += '<div>' + esc(m.content || "") + "</div>";
+      return '<div class="ai-msg assistant' + (m.error ? " err" : "") + '">' + inner + "</div>";
+    }).join("");
+    box.scrollTop = box.scrollHeight;
+  }
+  async function aiSend() {
+    if (aiBusy) return;
+    const input = $("aiInput");
+    const text = (input.value || "").trim();
+    if (!text) return;
+    aiBusy = true;
+    input.value = "";
+    aiHistory.push({ role: "user", content: text });
+    aiSave();
+    aiRender();
+    const sendBtn = $("aiSend");
+    busy(sendBtn, true, T("思考中…"));
+    const box = $("aiLog");
+    const waiting = document.createElement("div");
+    waiting.className = "ai-msg assistant";
+    waiting.textContent = T("正在思考…（深度思考 + 联网搜索可能需要几十秒）");
+    box.appendChild(waiting);
+    box.scrollTop = box.scrollHeight;
+    try {
+      const payload = {
+        messages: aiHistory.filter((m) => m.role === "user" || m.role === "assistant").map((m) => ({ role: m.role, content: m.content || "" })),
+        model: ($("aiModel") && $("aiModel").value) || "",
+        think: !!($("aiThink") && $("aiThink").checked),
+        search: !!($("aiSearch") && $("aiSearch").checked),
+      };
+      const r = await post("/api/ai/chat", payload);
+      if (r.ok) {
+        aiHistory.push({ role: "assistant", content: r.reply || "", reasoning: r.reasoning || "", searches: r.searches || [], ts: Date.now() });
+      } else {
+        aiHistory.push({ role: "assistant", content: r.error || T("AI 调用失败"), error: true });
+        toast(r.error || T("AI 调用失败"), false);
+      }
+    } catch (e) {
+      aiHistory.push({ role: "assistant", content: T("请求失败：{e}", { e: String((e && e.message) || e) }), error: true });
+    } finally {
+      aiBusy = false;
+      busy(sendBtn, false);
+      aiSave();
+      aiRender();
+    }
+  }
+  bind("aiSend", "click", aiSend);
+  bind("aiInput", "keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); aiSend(); }
+  });
+  bind("aiClear", "click", async () => {
+    if (!(await uiConfirm(T("确定清空当前对话记录吗？"), { okText: T("清空") }))) return;
+    aiHistory = [];
+    aiSave();
+    aiRender();
+  });
+  bind("aiRefresh", "click", () => aiLoad());
+
   /* ---------------- 网页内确认弹窗（替代浏览器原生 confirm） ---------------- */
   let uiConfirmResolve = null;
   function uiConfirm(msg, opts) {

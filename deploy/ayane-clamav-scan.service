@@ -1,0 +1,9 @@
+[Unit]
+Description=Ayane daily ClamAV scan (web roots + MCSM plugins)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ayane-clamav-scan.sh
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,15 @@
+[Unit]
+Description=Ayane Script Guard (malicious script monitor)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/sbin/ayane-script-guard.py --daemon --config /etc/ayane-script-guard/config.json
+Restart=always
+RestartSec=5
+Nice=5
+IOSchedulingClass=idle
+NoNewPrivileges=false
+
+[Install]
+WantedBy=multi-user.target

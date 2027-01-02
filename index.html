@@ -325,6 +325,24 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 .ui-confirm-msg{padding:8px 18px 18px;font-size:12.5px;line-height:1.65;color:var(--text-2);white-space:pre-wrap;word-break:break-word}
 .ui-confirm-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 16px;background:var(--surface-2);border-top:1px solid var(--border)}
 .upd-progress-text{display:flex;justify-content:space-between;gap:10px;margin-top:6px;font-size:11.5px;color:var(--text-2)}
+.ai-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ai-bar label{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text)}
+.ai-log{height:480px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);padding:14px;display:flex;flex-direction:column;gap:12px}
+.ai-msg{max-width:92%;border-radius:12px;padding:10px 12px;font-size:12.5px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
+.ai-msg.user{align-self:flex-end;background:var(--accent-soft, rgba(255,107,69,.14));border:1px solid var(--border);color:var(--text)}
+.ai-msg.assistant{align-self:flex-start;background:var(--surface);border:1px solid var(--border);color:var(--text)}
+.ai-msg.err{border-color:var(--bad-line, rgba(224,122,112,.4));color:var(--bad)}
+.ai-msg details{margin:6px 0;font-size:11.5px;color:var(--muted)}
+.ai-msg details summary{cursor:pointer;user-select:none;font-weight:600}
+.ai-msg details pre{white-space:pre-wrap;word-break:break-word;font-family:var(--mono);font-size:11px;line-height:1.55;margin:6px 0 0;color:var(--muted);max-height:260px;overflow:auto}
+.ai-src{margin:4px 0 0;padding-left:16px}
+.ai-src li{margin:2px 0}
+.ai-src a{color:var(--accent, #ff6b45);text-decoration:none}
+.ai-src a:hover{text-decoration:underline}
+.ai-compose{display:flex;gap:8px;margin-top:10px;align-items:flex-end}
+.ai-compose textarea{flex:1;min-height:54px;max-height:200px;resize:vertical;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);color:var(--text);font-family:inherit;font-size:12.5px;padding:9px 11px;line-height:1.55}
+.ai-compose textarea:focus{outline:none;border-color:var(--accent)}
+.ai-empty{color:var(--muted);font-size:12px;text-align:center;padding:24px 0}
 </style>
 <link rel="stylesheet" href="/static/ayane-ui.css?v=20261231a">
 <link rel="stylesheet" href="/static/ayane-theme.css?v=20261231a">
@@ -372,6 +390,8 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
     <button class="tab" data-pane="updates" type="button">更新</button>
     <button class="tab" data-pane="backup" type="button">数据库备份</button>
     <button class="tab" data-pane="frp" type="button">FRP 穿透</button>
+    <button class="tab" data-pane="guard" type="button">安全守护</button>
+    <button class="tab" data-pane="ai" type="button">AI 助手</button>
     <button class="tab" data-pane="system" type="button">磁盘网络</button>
     <button class="tab" data-pane="diagnose" type="button">自动纠错</button>
   </nav>
@@ -769,6 +789,50 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
     <div class="panel">
       <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#d8b26a"></span><h2>运行日志</h2></div><span class="panel-sub" id="frpLogSub" data-no-i18n>--</span></div>
       <div class="panel-pad"><pre class="pre log-pre" id="frpLog">--</pre></div>
+    </div>
+  </section>
+
+  <section class="tab-pane" id="pane-guard">
+    <div class="panel">
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>恶意脚本守护</h2></div><span class="panel-sub" id="gdSub">--</span></div>
+      <div class="panel-pad">
+        <div class="fm-bar">
+          <button class="ctrl primary" id="gdScan" type="button">立即扫描</button>
+          <button class="ctrl danger" id="gdClear" type="button">清空告警</button>
+          <button class="ctrl" id="gdRefresh" type="button">刷新</button>
+        </div>
+        <div class="kv-grid" id="gdInfo" style="margin-top:12px"></div>
+        <div class="panel-hint">自研守护程序 ayane-script-guard（systemd 常驻）实时监控：网站目录 WebShell、/tmp /var/tmp /dev/shm 可疑脚本与可执行文件、cron / systemd / 自启动 / authorized_keys 变更、可疑进程；高置信度恶意脚本自动隔离到 /var/lib/ayane-script-guard/quarantine。ClamAV（clamav-freshclam 保持病毒库更新 + 每日定时 clamscan）作为特征库扫描补充。</div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#e07a70"></span><h2>告警记录</h2></div><span class="panel-sub" id="gdAlertsSub">--</span></div>
+      <div class="panel-pad"><div class="table-wrap"><table><thead><tr><th>时间</th><th>类型</th><th>级别</th><th>路径 / 进程</th><th>详情</th><th>处理</th></tr></thead><tbody id="gdAlerts"></tbody></table></div></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#d8b26a"></span><h2>隔离区</h2></div><span class="panel-sub" id="gdQSub">--</span></div>
+      <div class="panel-pad"><div class="table-wrap"><table><thead><tr><th>时间</th><th>原路径</th><th>隔离文件</th><th>原因</th><th>SHA-256</th></tr></thead><tbody id="gdQ"></tbody></table></div></div>
+    </div>
+  </section>
+
+  <section class="tab-pane" id="pane-ai">
+    <div class="panel">
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>本地 AI 助手</h2></div><span class="panel-sub" id="aiSub">--</span></div>
+      <div class="panel-pad">
+        <div class="ai-bar">
+          <label>模型 <select class="ctrl" id="aiModel"></select></label>
+          <label><input type="checkbox" id="aiThink" checked> 深度思考</label>
+          <label><input type="checkbox" id="aiSearch" checked> 联网搜索</label>
+          <button class="ctrl" id="aiClear" type="button">清空对话</button>
+          <button class="ctrl" id="aiRefresh" type="button">刷新状态</button>
+        </div>
+        <div class="panel-hint" id="aiHint">本地模型运行在服务器本机（llama.cpp + DeepSeek-R1-1.5B，OpenAI 兼容 API），支持深度思考（展示推理过程）与联网搜索（Bing RSS 实时检索）。</div>
+        <div class="ai-log" id="aiLog" style="margin-top:10px"></div>
+        <div class="ai-compose">
+          <textarea id="aiInput" placeholder="输入问题…（Ctrl+Enter 发送）" spellcheck="false"></textarea>
+          <button class="ctrl primary" id="aiSend" type="button">发送</button>
+        </div>
+      </div>
     </div>
   </section>
 
