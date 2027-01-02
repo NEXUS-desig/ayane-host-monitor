@@ -3777,6 +3777,50 @@ def _ai_call_model(cfg, base_url, api_key, model, messages, think, provider="loc
     return reasoning, content, data.get("usage") or {}
 
 
+_AI_SMALLTALK = {
+    "hi", "hello", "hey", "hiya", "yo", "ok", "okay", "thanks", "thank", "thx", "bye", "goodmorning", "goodnight",
+    "test", "ping", "你好", "您好", "嗨", "哈喽", "在吗", "在不在", "在么", "早上好", "上午好", "中午好", "下午好",
+    "晚上好", "早安", "晚安", "谢谢", "感谢", "多谢", "再见", "拜拜", "好", "好的", "嗯", "嗯嗯", "哦", "测试",
+    "你是谁", "你叫什么", "你叫什么名字", "介绍一下你自己", "你能做什么", "你会做什么", "你是什么模型",
+}
+
+
+def _ai_smalltalk(query):
+    """寒暄/身份类短问题：不触发联网搜索与知识库检索，避免塞入无关资料把本地小模型带偏。"""
+    s = str(query or "").strip().lower()
+    s = re.sub(r"[\s，。！？!?,.~～…、·:：;；\-]+", "", s)
+    s = re.sub(r"啊呀呐吧呢了吗嘛哈+$", "", s)
+    if not s:
+        return True
+    if s in _AI_SMALLTALK:
+        return True
+    if len(s) <= 3 and not re.search(r"[\u4e00-\u9fff]", s):
+        return True
+    return False
+
+
+def _fit_local_convo(convo, model_ctx, want, k=1.5):
+    """把本地模型的对话裁剪到上下文预算内（Qwen BPE 中文约 0.6~1 token/字，k=1.5 留足余量），返回安全的 max_tokens。"""
+    want = int(max(64, min(int(want or 384), model_ctx // 2, 512)))
+
+    def _est(msgs):
+        return int(sum(len(m.get("content") or "") for m in msgs) * k + len(msgs) * 12)
+
+    target = max(96, model_ctx - want - 24)
+    while len(convo) > 2 and _est(convo) > target:
+        del convo[1]
+    if _est(convo) > target and convo:
+        over = _est(convo) - target
+        last = convo[-1]
+        last["content"] = (last.get("content") or "")[:max(24, len(last.get("content") or "") - int(over / k) - 8)]
+    if _est(convo) > target and convo and convo[0].get("role") == "system":
+        over = _est(convo) - target
+        convo[0]["content"] = (convo[0].get("content") or "")[:max(0, len(convo[0].get("content") or "") - int(over / k) - 8)]
+        if not convo[0]["content"]:
+            del convo[0]
+    return max(32, min(want, model_ctx - _est(convo) - 12))
+
+
 def ai_chat(payload):
     cfg = _ai_cfg()
     raw_msgs = payload.get("messages")
@@ -3847,34 +3891,14 @@ def ai_chat(payload):
         # 按最坏情况 3 token/字符（UTF-8 中文逐字节级 BPE）估算，确保不超上下文
         est_tok = int((len(sys_prompt) + 18 + sum(len(m["content"]) for m in messages)) * 3.0)
         gen_max = max(8, min(120, model_ctx - est_tok - 6))
-    elif provider == "local":
-        # 本地模型固定 2048 上下文：按保守估算（2.2 token/字符）裁剪历史/系统提示，避免超长 400
-        want = min(gen_max or (512 if think else 256), 512)
-        k = 2.2
-
-        def _est_tok(msgs):
-            return int(sum(len(m["content"]) for m in msgs) * k + len(msgs) * 8)
-
-        target = max(96, model_ctx - want - 24)
-        while len(convo) > 2 and _est_tok(convo) > target:
-            del convo[1]
-        if _est_tok(convo) > target and convo:
-            over = _est_tok(convo) - target
-            last = convo[-1]
-            last["content"] = last["content"][:max(24, len(last["content"]) - int(over / k) - 8)]
-        if _est_tok(convo) > target and convo and convo[0].get("role") == "system":
-            over = _est_tok(convo) - target
-            convo[0]["content"] = convo[0]["content"][:max(0, len(convo[0]["content"]) - int(over / k) - 8)]
-            if not convo[0]["content"]:
-                del convo[0]
-        gen_max = max(32, min(want, model_ctx - _est_tok(convo) - 12))
+    skip_retrieval = _ai_smalltalk(messages[-1]["content"])
     t0 = time.time()
     searches = []
     reasoning_parts = []
     usage_total = {}
     final_reply = ""
-    rounds = cfg["max_rounds"] if (search and provider == "cloud" and not small_ctx) else 0
-    if search and not small_ctx:
+    rounds = cfg["max_rounds"] if (search and provider == "cloud" and not small_ctx and not skip_retrieval) else 0
+    if search and not small_ctx and not skip_retrieval:
         q0 = re.sub(r"\s+", " ", messages[-1]["content"]).strip()[:120]
         res0 = web_search(q0, cfg["search_results"])
         searches.append(res0)
@@ -3892,17 +3916,20 @@ def ai_chat(payload):
                 convo.append({"role": "user", "content": "系统已自动执行联网搜索，结果如下：\n\n" + "\n".join(slines) +
                               "\n\n请基于以上搜索结果回答我上面的问题；如仍需更多信息可输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要输出 [[SEARCH]]）。"})
     rag_sources = []
-    if bool(payload.get("rag", False)) and not small_ctx:
+    if bool(payload.get("rag", False)) and not small_ctx and not skip_retrieval:
         try:
-            rag_sources = rag_search(messages[-1]["content"], 6)
+            rag_sources = rag_search(messages[-1]["content"], 5 if provider == "local" else 6)
         except Exception:  # noqa: BLE001
             rag_sources = []
         if rag_sources:
+            rk_text = 380 if provider == "local" else 500
             rlines = ["【知识库参考资料（来自本机文档，可引用）】"]
             for i, r in enumerate(rag_sources, 1):
-                rlines.append("[%d] %s（%s）：%s" % (i, r.get("title") or "", r.get("src") or "", (r.get("text") or "")[:500].replace("\n", " ")))
-            sys_prompt += "\n\n" + "\n".join(rlines) + "\n请优先依据以上参考资料准确回答，并尽量注明参考编号 [n]；如果资料没有提到相关内容，请明确说明资料未提及，不要编造。"
+                rlines.append("[%d] %s（%s）：%s" % (i, r.get("title") or "", r.get("src") or "", (r.get("text") or "")[:rk_text].replace("\n", " ")))
+            sys_prompt += "\n\n请优先依据下面的参考资料准确回答，并尽量注明参考编号 [n]；如果资料没有提到相关内容，请明确说明资料未提及，不要编造。\n" + "\n".join(rlines)
             convo[0]["content"] = sys_prompt
+    if provider == "local" and not small_ctx:
+        gen_max = _fit_local_convo(convo, model_ctx, gen_max or (512 if think else 384))
     for rnd in range(rounds + 1):
         try:
             reasoning, content, usage = _ai_call_model(cfg, base_url, api_key, real_model, convo, think, provider, max_tokens=gen_max,
@@ -4029,34 +4056,14 @@ def ai_chat_stream(payload):
         # 按最坏情况 3 token/字符（UTF-8 中文逐字节级 BPE）估算，确保不超上下文
         est_tok = int((len(sys_prompt) + 18 + sum(len(m["content"]) for m in messages)) * 3.0)
         gen_max = max(8, min(120, model_ctx - est_tok - 6))
-    elif provider == "local":
-        # 本地模型固定 2048 上下文：按保守估算（2.2 token/字符）裁剪历史/系统提示，避免超长 400
-        want = min(gen_max or (512 if think else 256), 512)
-        k = 2.2
-
-        def _est_tok(msgs):
-            return int(sum(len(m["content"]) for m in msgs) * k + len(msgs) * 8)
-
-        target = max(96, model_ctx - want - 24)
-        while len(convo) > 2 and _est_tok(convo) > target:
-            del convo[1]
-        if _est_tok(convo) > target and convo:
-            over = _est_tok(convo) - target
-            last = convo[-1]
-            last["content"] = last["content"][:max(24, len(last["content"]) - int(over / k) - 8)]
-        if _est_tok(convo) > target and convo and convo[0].get("role") == "system":
-            over = _est_tok(convo) - target
-            convo[0]["content"] = convo[0]["content"][:max(0, len(convo[0]["content"]) - int(over / k) - 8)]
-            if not convo[0]["content"]:
-                del convo[0]
-        gen_max = max(32, min(want, model_ctx - _est_tok(convo) - 12))
+    skip_retrieval = _ai_smalltalk(messages[-1]["content"])
     t0 = time.time()
     searches = []
     reasoning_parts = []
     usage_total = {}
     final_reply = ""
-    rounds = cfg["max_rounds"] if (search and provider == "cloud" and not small_ctx) else 0
-    if search and not small_ctx:
+    rounds = cfg["max_rounds"] if (search and provider == "cloud" and not small_ctx and not skip_retrieval) else 0
+    if search and not small_ctx and not skip_retrieval:
         q0 = re.sub(r"\s+", " ", messages[-1]["content"]).strip()[:120]
         yield {"type": "status", "message": "正在联网搜索：%s" % q0}
         res0 = web_search(q0, cfg["search_results"])
@@ -4076,18 +4083,21 @@ def ai_chat_stream(payload):
                 convo.append({"role": "user", "content": "系统已自动执行联网搜索，结果如下：\n\n" + "\n".join(slines) +
                               "\n\n请基于以上搜索结果回答我上面的问题；如仍需更多信息可输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要输出 [[SEARCH]]）。"})
     rag_sources = []
-    if bool(payload.get("rag", False)) and not small_ctx:
+    if bool(payload.get("rag", False)) and not small_ctx and not skip_retrieval:
         try:
-            rag_sources = rag_search(messages[-1]["content"], 6)
+            rag_sources = rag_search(messages[-1]["content"], 5 if provider == "local" else 6)
         except Exception:  # noqa: BLE001
             rag_sources = []
         if rag_sources:
             yield {"type": "rag", "sources": rag_sources}
+            rk_text = 380 if provider == "local" else 500
             rlines = ["【知识库参考资料（来自本机文档，可引用）】"]
             for i, r in enumerate(rag_sources, 1):
-                rlines.append("[%d] %s（%s）：%s" % (i, r.get("title") or "", r.get("src") or "", (r.get("text") or "")[:500].replace("\n", " ")))
-            sys_prompt += "\n\n" + "\n".join(rlines) + "\n请优先依据以上参考资料准确回答，并尽量注明参考编号 [n]；如果资料没有提到相关内容，请明确说明资料未提及，不要编造。"
+                rlines.append("[%d] %s（%s）：%s" % (i, r.get("title") or "", r.get("src") or "", (r.get("text") or "")[:rk_text].replace("\n", " ")))
+            sys_prompt += "\n\n请优先依据下面的参考资料准确回答，并尽量注明参考编号 [n]；如果资料没有提到相关内容，请明确说明资料未提及，不要编造。\n" + "\n".join(rlines)
             convo[0]["content"] = sys_prompt
+    if provider == "local" and not small_ctx:
+        gen_max = _fit_local_convo(convo, model_ctx, gen_max or (512 if think else 384))
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
@@ -4367,9 +4377,14 @@ def rag_search(query, top_k=4):
         if score > 0:
             scored.append((score, d))
     scored.sort(key=lambda x: -x[0])
+    if not scored or scored[0][0] < 10.0:
+        return []
+    floor = max(10.0, scored[0][0] * 0.25)
     out = []
     seen = set()
     for sc, d in scored:
+        if sc < floor:
+            break
         ch = d["chunk"]
         key = ch.get("src")
         if key in seen and len(out) < top_k:
