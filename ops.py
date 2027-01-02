@@ -3698,6 +3698,153 @@ def ai_chat(payload):
     }
 
 
+
+def ai_chat_stream(payload):
+    """SSE 流式对话生成器：依次 yield 事件 dict（type: status/search/reasoning/content/new_round/error/done）。"""
+    cfg = _ai_cfg()
+    raw_msgs = payload.get("messages")
+    if not isinstance(raw_msgs, list) or not raw_msgs:
+        yield {"type": "error", "error": "messages 不能为空"}
+        return
+    messages = []
+    for m in raw_msgs[-20:]:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "user")
+        if role not in ("user", "assistant"):
+            continue
+        content = str(m.get("content") or "")[:8000]
+        if content.strip():
+            messages.append({"role": role, "content": content})
+    if not messages:
+        yield {"type": "error", "error": "没有有效的对话内容"}
+        return
+    think = bool(payload.get("think", True))
+    search = bool(payload.get("search", True))
+    model = str(payload.get("model") or cfg["model"] or "").strip()
+    try:
+        if not model:
+            ids = _ai_models(cfg)
+            model = ids[0] if ids else "local"
+    except Exception as e:  # noqa: BLE001
+        yield {"type": "error", "error": "无法连接本地 AI 服务（%s）：%s" % (cfg["base_url"], str(e)[:160])}
+        return
+    sys_prompt = (
+        "你是「宿主机资源监控」运维面板内置的本地 AI 助手（llama.cpp + 本地大模型）。"
+        "请用中文简洁准确地回答用户问题，必要时分点说明；给出服务器命令时务必谨慎并说明风险。"
+    )
+    if search:
+        sys_prompt += (
+            "\n你可以联网搜索：当你需要实时或未知信息时，只输出一行搜索指令，格式严格为 [[SEARCH: 搜索关键词]]，"
+            "不要额外解释；系统会把搜索结果发给你，你再据此回答。不需要搜索时直接回答，不要输出 [[SEARCH]]。"
+        )
+    else:
+        sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答，不要输出 [[SEARCH]]。"
+    if think:
+        sys_prompt += "\n深度思考模式：先简要推理再给出最终答案，回答保持简洁。"
+    convo = [{"role": "system", "content": sys_prompt}] + messages
+    t0 = time.time()
+    searches = []
+    reasoning_parts = []
+    usage_total = {}
+    final_reply = ""
+    rounds = cfg["max_rounds"] if search else 0
+    if search:
+        q0 = re.sub(r"\s+", " ", messages[-1]["content"]).strip()[:120]
+        yield {"type": "status", "message": "正在联网搜索：%s" % q0}
+        res0 = web_search(q0, cfg["search_results"])
+        searches.append(res0)
+        yield {"type": "search", "query": q0, "ok": bool(res0.get("ok")), "results": (res0.get("results") or [])[:6]}
+        if res0.get("results"):
+            slines = ["【自动联网搜索：%s】" % q0]
+            for i, it in enumerate(res0["results"], 1):
+                slines.append("%d. %s\n   %s\n   %s" % (i, it["title"], it["url"], it["snippet"]))
+            convo.append({"role": "user", "content": "系统已自动执行联网搜索，结果如下：\n\n" + "\n".join(slines) +
+                          "\n\n请基于以上搜索结果回答我上面的问题；如仍需更多信息可输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要输出 [[SEARCH]]）。"})
+    headers = {"Content-Type": "application/json"}
+    if cfg["api_key"]:
+        headers["Authorization"] = "Bearer " + cfg["api_key"]
+    for rnd in range(rounds + 1):
+        round_reasoning = ""
+        round_content = ""
+        body = {"model": model or cfg["model"] or "local", "messages": convo,
+                "temperature": 0.6 if think else 0.7, "max_tokens": 1200 if think else 600, "stream": True}
+        req = urllib.request.Request(cfg["base_url"] + "/chat/completions", data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=cfg["timeout"]) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_s = line[5:].strip()
+                    if data_s == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_s)
+                    except ValueError:
+                        continue
+                    us = chunk.get("usage")
+                    if isinstance(us, dict):
+                        for k, v in us.items():
+                            if isinstance(v, int):
+                                usage_total[k] = usage_total.get(k, 0) + v
+                    chs = chunk.get("choices") or []
+                    if not chs:
+                        continue
+                    delta = chs[0].get("delta") or {}
+                    rc = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                    if rc:
+                        round_reasoning += rc
+                        yield {"type": "reasoning", "delta": rc}
+                    ct = delta.get("content") or ""
+                    if isinstance(ct, list):
+                        ct = "".join(str(x.get("text", "")) for x in ct if isinstance(x, dict))
+                    if ct:
+                        round_content += ct
+                        yield {"type": "content", "delta": ct}
+        except Exception as e:  # noqa: BLE001
+            detail = str(e)[:200]
+            if "timed out" in detail.lower() or "timeout" in detail.lower():
+                detail = "请求超时（%ss）" % cfg["timeout"]
+            yield {"type": "error", "error": "模型调用失败：%s" % detail}
+            return
+        if round_reasoning:
+            reasoning_parts.append(round_reasoning)
+        queries = re.findall(r"\[\[\s*SEARCH\s*[:：]\s*([^\]\n]{1,120})\]\]", round_content, re.I)
+        if search and rnd < rounds and queries:
+            convo.append({"role": "assistant", "content": round_content})
+            blocks = []
+            for q in queries[:2]:
+                yield {"type": "status", "message": "正在联网搜索：%s" % q}
+                res = web_search(q, cfg["search_results"])
+                searches.append(res)
+                yield {"type": "search", "query": q, "ok": bool(res.get("ok")), "results": (res.get("results") or [])[:6]}
+                if res.get("results"):
+                    lines = ["【搜索：%s】" % q]
+                    for i, it in enumerate(res["results"], 1):
+                        lines.append("%d. %s\n   %s\n   %s" % (i, it["title"], it["url"], it["snippet"]))
+                    blocks.append("\n".join(lines))
+                else:
+                    blocks.append("【搜索：%s】未找到结果（%s）" % (q, res.get("error") or ""))
+            convo.append({"role": "user", "content": "系统已执行联网搜索，结果如下：\n\n" + "\n\n".join(blocks) +
+                          "\n\n请基于以上搜索结果回答我最初的问题；若还需要更多信息可继续输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要再输出 [[SEARCH]]）。"})
+            yield {"type": "new_round", "round": rnd + 2}
+            continue
+        final_reply = re.sub(r"\[\[\s*SEARCH\s*[:：][^\]]*\]\]", "", round_content, flags=re.I).strip()
+        break
+    if not final_reply:
+        final_reply = "（模型没有返回内容，请重试或换一种问法）"
+    yield {
+        "type": "done",
+        "reply": final_reply,
+        "reasoning": "\n\n".join(p for p in reasoning_parts if p),
+        "searches": [{"query": s.get("query", ""), "ok": s.get("ok", False), "results": (s.get("results") or [])[:6]} for s in searches],
+        "model": model,
+        "elapsed_ms": int((time.time() - t0) * 1000),
+        "usage": usage_total,
+    }
+
+
 def handle_get(path, query):
     if path == "/api/ai/status":
         return ai_status()

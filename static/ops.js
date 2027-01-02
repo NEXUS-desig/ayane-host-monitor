@@ -1629,63 +1629,136 @@
     const box = $("aiLog");
     if (!box) return;
     if (!aiHistory.length) { box.innerHTML = '<div class="ai-empty">' + esc(T("还没有对话，输入问题开始聊天吧。")) + "</div>"; return; }
-    box.innerHTML = aiHistory.map((m) => {
+    const lastIdx = aiHistory.length - 1;
+    box.innerHTML = aiHistory.map((m, i) => {
       if (m.role === "user") return '<div class="ai-msg user">' + esc(m.content || "") + "</div>";
       let inner = "";
+      if (m.live) {
+        const st = m.status ? esc(m.status) : esc(T("正在思考…"));
+        inner += '<div class="ai-status" style="font-size:11.5px;color:var(--muted);margin-bottom:4px">⏳ ' + st + (i === lastIdx ? ' <span id="aiElapsed"></span>' : "") + "</div>";
+      }
       if (m.reasoning) inner += '<details class="ai-think" open><summary>💭 ' + esc(T("思考过程")) + "</summary><pre>" + esc(m.reasoning) + "</pre></details>";
       if (m.searches && m.searches.length) {
         const blocks = m.searches.map((s) => {
           const items = (s.results || []).map((r) => '<li><a href="' + esc(r.url || "#") + '" target="_blank" rel="noopener noreferrer">' + esc(r.title || r.url || "") + "</a><div style=\"opacity:.75\">" + esc(r.snippet || "") + "</div></li>").join("");
           return "<div><b>🔎 " + esc(s.query || "") + "</b><ol class=\"ai-src\">" + items + "</ol></div>";
         }).join("");
-        inner += '<details><summary>' + esc(T("联网搜索（{n} 次）", { n: m.searches.length })) + "</summary>" + blocks + "</details>";
+        inner += '<details class="ai-src-wrap" open><summary>' + esc(T("联网搜索（{n} 次）", { n: m.searches.length })) + "</summary>" + blocks + "</details>";
       }
-      inner += '<div>' + esc(m.content || "") + "</div>";
+      if (m.content) inner += '<div>' + esc(m.content || "") + "</div>";
+      if (m.error) inner += '<div style="margin-top:8px"><button class="ctrl" type="button" data-ai-retry="1">↻ ' + esc(T("重试")) + "</button></div>";
       return '<div class="ai-msg assistant' + (m.error ? " err" : "") + '">' + inner + "</div>";
     }).join("");
-    box.scrollTop = box.scrollHeight;
+    if (aiHistory[lastIdx] && aiHistory[lastIdx].live) box.scrollTop = box.scrollHeight;
   }
-  async function aiSend() {
+  async function aiSend(isRetry) {
     if (aiBusy) return;
     const input = $("aiInput");
-    const text = (input.value || "").trim();
-    if (!text) return;
+    if (!isRetry) {
+      const text = (input.value || "").trim();
+      if (!text) return;
+      input.value = "";
+      aiHistory.push({ role: "user", content: text });
+      aiSave();
+      aiRender();
+    } else {
+      while (aiHistory.length && aiHistory[aiHistory.length - 1].role === "assistant" && aiHistory[aiHistory.length - 1].error) aiHistory.pop();
+      aiRender();
+    }
+    const payload = {
+      messages: aiHistory.filter((m) => (m.role === "user" || m.role === "assistant") && !m.error && !m.live && (m.content || "").trim()).map((m) => ({ role: m.role, content: m.content || "" })),
+      model: ($("aiModel") && $("aiModel").value) || "",
+      think: !!($("aiThink") && $("aiThink").checked),
+      search: !!($("aiSearch") && $("aiSearch").checked),
+    };
+    if (!payload.messages.length) return;
     aiBusy = true;
-    input.value = "";
-    aiHistory.push({ role: "user", content: text });
-    aiSave();
-    aiRender();
     const sendBtn = $("aiSend");
     busy(sendBtn, true, T("思考中…"));
-    const box = $("aiLog");
-    const waiting = document.createElement("div");
-    waiting.className = "ai-msg assistant";
-    waiting.textContent = T("正在思考…（深度思考 + 联网搜索可能需要几十秒）");
-    box.appendChild(waiting);
-    box.scrollTop = box.scrollHeight;
+    const live = { role: "assistant", content: "", reasoning: "", searches: [], ts: Date.now(), live: true, status: "" };
+    aiHistory.push(live);
+    aiRender();
+    const t0 = Date.now();
+    const timer = setInterval(() => {
+      const el = $("aiElapsed");
+      if (el) el.textContent = "· " + T("已等待 {s} 秒（本地模型 CPU 推理较慢，9B 深度思考可能需要数分钟）", { s: Math.floor((Date.now() - t0) / 1000) });
+    }, 1000);
+    let rafPending = false;
+    const scheduleRender = () => {
+      if (rafPending) return;
+      rafPending = true;
+      setTimeout(() => { rafPending = false; aiRender(); }, 80);
+    };
+    let finished = false;
     try {
-      const payload = {
-        messages: aiHistory.filter((m) => m.role === "user" || m.role === "assistant").map((m) => ({ role: m.role, content: m.content || "" })),
-        model: ($("aiModel") && $("aiModel").value) || "",
-        think: !!($("aiThink") && $("aiThink").checked),
-        search: !!($("aiSearch") && $("aiSearch").checked),
-      };
-      const r = await post("/api/ai/chat", payload);
-      if (r.ok) {
-        aiHistory.push({ role: "assistant", content: r.reply || "", reasoning: r.reasoning || "", searches: r.searches || [], ts: Date.now() });
+      const res = await fetch("/api/ai/chat/stream", {
+        method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok || !res.body) {
+        let msg = "HTTP " + res.status;
+        try { const j = await res.json(); if (j && j.error) msg = j.error; } catch (e) {}
+        throw new Error(msg);
+      }
+      const reader = res.body.getReader();
+      const dec = new TextDecoder("utf-8");
+      let buf = "";
+      let doneEv = null;
+      while (true) {
+        const rd = await reader.read();
+        if (rd.done) break;
+        buf += dec.decode(rd.value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf("\n\n")) >= 0) {
+          const block = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          const line = block.split("\n").find((l) => l.startsWith("data:"));
+          if (!line) continue;
+          let ev;
+          try { ev = JSON.parse(line.slice(5).trim()); } catch (e) { continue; }
+          if (ev.type === "reasoning") { live.reasoning += ev.delta || ""; scheduleRender(); }
+          else if (ev.type === "content") { live.content += ev.delta || ""; scheduleRender(); }
+          else if (ev.type === "status") { live.status = ev.message || ""; scheduleRender(); }
+          else if (ev.type === "search") { live.searches.push({ query: ev.query || "", results: ev.results || [] }); scheduleRender(); }
+          else if (ev.type === "new_round") { live.content = ""; scheduleRender(); }
+          else if (ev.type === "error") { live.error = true; live.content = (live.content ? live.content + "\n\n" : "") + (ev.error || T("AI 调用失败")); }
+          else if (ev.type === "done") { doneEv = ev; }
+        }
+      }
+      if (doneEv) {
+        live.content = doneEv.reply || live.content || "";
+        live.reasoning = doneEv.reasoning || live.reasoning || "";
+        if (doneEv.searches && doneEv.searches.length) live.searches = doneEv.searches;
+        finished = true;
+      } else if (!live.content && !live.reasoning) {
+        live.error = true;
+        live.content = T("连接中断，未收到完整回答，请点击重试。");
       } else {
-        aiHistory.push({ role: "assistant", content: r.error || T("AI 调用失败"), error: true });
-        toast(r.error || T("AI 调用失败"), false);
+        live.partial = true;
       }
     } catch (e) {
-      aiHistory.push({ role: "assistant", content: T("请求失败：{e}", { e: String((e && e.message) || e) }), error: true });
+      live.error = true;
+      const em = String((e && e.message) || e);
+      const netErr = em === "Failed to fetch" || /fetch|network|load failed|连接/i.test(em);
+      const msg = netErr
+        ? T("请求失败：连接中断（面板服务可能正在重启或网络波动），可点击下方「重试」。")
+        : T("请求失败：{e}", { e: em });
+      live.content = (live.content ? live.content + "\n\n" : "") + msg;
     } finally {
+      clearInterval(timer);
+      delete live.live; delete live.status;
       aiBusy = false;
       busy(sendBtn, false);
       aiSave();
       aiRender();
+      if (finished) { try { toast(T("回答完成"), true); } catch (e) {} }
     }
   }
+  document.addEventListener("click", (ev) => {
+    const b = ev.target && ev.target.closest ? ev.target.closest("button[data-ai-retry]") : null;
+    if (b) { ev.preventDefault(); aiSend(true); }
+  });
   bind("aiSend", "click", aiSend);
   bind("aiInput", "keydown", (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); aiSend(); }

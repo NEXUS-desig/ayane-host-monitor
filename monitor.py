@@ -1264,6 +1264,42 @@ class Handler(BaseHTTPRequestHandler):
                 "user": current_user(),
                 "host": socket.gethostname(),
             })
+        if ops is not None and path == "/api/ai/chat/stream":
+            if not self.auth():
+                return
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                return self.send_json({"ok": False, "error": "需要 application/json 请求"}, 415)
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                length = 0
+            if length <= 0 or length > 2 * 1024 * 1024:
+                return self.send_json({"ok": False, "error": "请求体无效"}, 400)
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                return self.send_json({"ok": False, "error": "JSON 解析失败"}, 400)
+            if not isinstance(payload, dict):
+                return self.send_json({"ok": False, "error": "请求格式错误"}, 400)
+            fn = getattr(ops, "ai_chat_stream", None)
+            if fn is None:
+                return self.send_json({"ok": False, "error": "not found"}, 404)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            try:
+                for ev in fn(payload):
+                    chunk = ("data: " + json.dumps(ev, ensure_ascii=False) + "\n\n").encode("utf-8")
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            return
         if ops is not None and path.startswith("/api/") and path != "/api/manage":
             if not self.auth():
                 return
