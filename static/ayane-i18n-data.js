@@ -96,6 +96,8 @@ window.AYANE_I18N = {
     "选择文件夹": ["Choose Folder", "フォルダを選択"],
     "清空": ["Clear", "クリア"],
     "重试": ["Retry", "再試行"],
+    "停止思考": ["Stop thinking", "思考を停止"],
+    "已停止思考": ["Thinking stopped", "思考を停止しました"],
     "回答完成": ["Answer complete", "回答完了"],
     "正在思考…": ["Thinking…", "思考中…"],
     "连接中断，未收到完整回答，请点击重试。": ["Connection interrupted — response incomplete. Click Retry.", "接続が中断されました。回答が不完全です。「再試行」をクリックしてください。"],

@@ -1292,13 +1292,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
+            gen = fn(payload)
             try:
-                for ev in fn(payload):
+                for ev in gen:
                     chunk = ("data: " + json.dumps(ev, ensure_ascii=False) + "\n\n").encode("utf-8")
                     self.wfile.write(chunk)
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
+            finally:
+                # 客户端断开（如点击「停止思考」）时立即关闭生成器，从而断开对 llama-server 的请求让它停止生成
+                try:
+                    gen.close()
+                except Exception:  # noqa: BLE001
+                    pass
             return
         if ops is not None and path.startswith("/api/") and path != "/api/manage":
             if not self.auth():

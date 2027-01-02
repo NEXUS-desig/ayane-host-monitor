@@ -1606,6 +1606,7 @@
   const AI_KEY = "hm_ai_history_v1";
   let aiHistory = [];
   let aiBusy = false;
+  let aiAbort = null;
   try { aiHistory = JSON.parse(localStorage.getItem(AI_KEY) || "[]"); if (!Array.isArray(aiHistory)) aiHistory = []; } catch (e) { aiHistory = []; }
   function aiSave() { try { localStorage.setItem(AI_KEY, JSON.stringify(aiHistory.slice(-30))); } catch (e) {} }
   loaders.ai = () => { aiLoad(); aiRender(); aiLoadSettings(); aiRagStatus(); };
@@ -1697,6 +1698,7 @@
         inner += '<div class="ai-status" style="font-size:11.5px;color:var(--muted);margin-bottom:4px">⏳ ' + st + (i === lastIdx ? ' <span id="aiElapsed"></span>' : "") + "</div>";
       }
       if (m.reasoning) inner += '<details class="ai-think" open><summary>💭 ' + esc(T("思考过程")) + "</summary><pre>" + esc(m.reasoning) + "</pre></details>";
+      if (m.stopped) inner += '<div class="ai-status" style="font-size:11.5px;color:var(--muted);margin:2px 0 4px">⏹ ' + esc(T("已停止思考")) + "</div>";
       if (m.searches && m.searches.length) {
         const blocks = m.searches.map((s) => {
           const items = (s.results || []).map((r) => '<li><a href="' + esc(r.url || "#") + '" target="_blank" rel="noopener noreferrer">' + esc(r.title || r.url || "") + "</a><div style=\"opacity:.75\">" + esc(r.snippet || "") + "</div></li>").join("");
@@ -1739,7 +1741,10 @@
     if (!payload.messages.length) return;
     aiBusy = true;
     const sendBtn = $("aiSend");
-    busy(sendBtn, true, T("思考中…"));
+    aiAbort = new AbortController();
+    sendBtn.disabled = false;
+    sendBtn.dataset.busy = "1";
+    sendBtn.textContent = T("停止思考");
     const live = { role: "assistant", content: "", reasoning: "", searches: [], ts: Date.now(), live: true, status: "" };
     aiHistory.push(live);
     aiRender();
@@ -1760,6 +1765,7 @@
         method: "POST", cache: "no-store",
         headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
         body: JSON.stringify(payload),
+        signal: aiAbort ? aiAbort.signal : undefined,
       });
       if (!res.ok || !res.body) {
         let msg = "HTTP " + res.status;
@@ -1805,18 +1811,27 @@
         live.partial = true;
       }
     } catch (e) {
-      live.error = true;
-      const em = String((e && e.message) || e);
-      const netErr = em === "Failed to fetch" || /fetch|network|load failed|连接/i.test(em);
-      const msg = netErr
-        ? T("请求失败：连接中断（面板服务可能正在重启或网络波动），可点击下方「重试」。")
-        : T("请求失败：{e}", { e: em });
-      live.content = (live.content ? live.content + "\n\n" : "") + msg;
+      if (e && (e.name === "AbortError" || /abort/i.test(String(e.message || "")))) {
+        live.stopped = true;
+        if (!live.content && !live.reasoning) live.content = T("已停止思考");
+        try { toast(T("已停止思考"), true); } catch (e2) {}
+      } else {
+        live.error = true;
+        const em = String((e && e.message) || e);
+        const netErr = em === "Failed to fetch" || /fetch|network|load failed|连接/i.test(em);
+        const msg = netErr
+          ? T("请求失败：连接中断（面板服务可能正在重启或网络波动），可点击下方「重试」。")
+          : T("请求失败：{e}", { e: em });
+        live.content = (live.content ? live.content + "\n\n" : "") + msg;
+      }
     } finally {
       clearInterval(timer);
       delete live.live; delete live.status;
       aiBusy = false;
-      busy(sendBtn, false);
+      aiAbort = null;
+      sendBtn.disabled = false;
+      delete sendBtn.dataset.busy;
+      sendBtn.textContent = T("发送");
       aiSave();
       aiRender();
       if (finished) { try { toast(T("回答完成"), true); } catch (e) {} }
@@ -1826,7 +1841,13 @@
     const b = ev.target && ev.target.closest ? ev.target.closest("button[data-ai-retry]") : null;
     if (b) { ev.preventDefault(); aiSend(true); }
   });
-  bind("aiSend", "click", () => aiSend(false));
+  bind("aiSend", "click", () => {
+    if (aiBusy) {
+      if (aiAbort) { try { aiAbort.abort(); } catch (e) {} }
+      return;
+    }
+    aiSend(false);
+  });
   bind("aiInput", "keydown", (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); aiSend(false); }
   });
