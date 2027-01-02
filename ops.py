@@ -3492,6 +3492,9 @@ def _http_json(url, payload=None, timeout=30, headers=None):
         return r.status, (json.loads(raw) if raw.strip() else {})
 
 
+_ai_ctx_cache = {}
+
+
 def _ai_models(cfg=None):
     cfg = cfg or _ai_cfg()
     headers = {"Authorization": "Bearer " + cfg["api_key"]} if cfg["api_key"] else None
@@ -3502,7 +3505,30 @@ def _ai_models(cfg=None):
             mid = m.get("id") or m.get("name") or m.get("model") or ""
             if mid:
                 ids.append(str(mid))
+                try:
+                    cl = int(m.get("context_length") or 0)
+                except (TypeError, ValueError):
+                    cl = 0
+                if cl > 0:
+                    _ai_ctx_cache[str(mid)] = cl
     return ids
+
+
+def _ai_model_ctx(cfg, model):
+    """本地模型的上下文长度（token）：优先 llama-server /v1/models 的 context_length，其次按名称兜底。"""
+    ctx = _ai_ctx_cache.get(model)
+    if not ctx:
+        try:
+            _ai_models(cfg)
+        except Exception:  # noqa: BLE001
+            pass
+        ctx = _ai_ctx_cache.get(model)
+    if not ctx and "Ayane-Tiny" in str(model):
+        ctx = 256
+    try:
+        return int(ctx or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 _ai_cloud_cache = {"ts": 0.0, "base": "", "ids": []}
@@ -3732,14 +3758,14 @@ def _ai_extract_reasoning(msg):
     return str(reasoning or "").strip(), str(content or "").strip()
 
 
-def _ai_call_model(cfg, base_url, api_key, model, messages, think, provider="local"):
+def _ai_call_model(cfg, base_url, api_key, model, messages, think, provider="local", max_tokens=None):
     headers = {"Authorization": "Bearer " + api_key} if api_key else None
     body = {"model": model, "messages": messages, "stream": False}
     if provider == "cloud":
         body["max_tokens"] = 4096
     else:
         body["temperature"] = 0.5 if think else 0.6
-        body["max_tokens"] = 1200 if think else 600
+        body["max_tokens"] = int(max_tokens) if max_tokens else (1200 if think else 600)
     _, data = _http_json(base_url + "/chat/completions", payload=body, timeout=cfg["timeout"], headers=headers)
     choices = data.get("choices") or []
     if not choices:
@@ -3779,14 +3805,20 @@ def ai_chat(payload):
         base_url, api_key, real_model, provider = _ai_resolve(cfg, model)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)[:200]}
+    model_ctx = _ai_model_ctx(cfg, real_model) if provider == "local" else 0
+    small_ctx = 0 < model_ctx <= 1024
     _custom_sp = _CFG.get("ai_system_prompt") if isinstance(_CFG.get("ai_system_prompt"), str) else ""
     if provider == "local":
-        # 本地小模型难以遵循 [[SEARCH]] 工具协议（会复读问题/循环搜索）；联网搜索改为后端预搜索后把精简参考资料放进系统提示词
-        sys_prompt = _custom_sp.strip() or "你是「宿主机资源监控」内置的 AI 助手，请用中文简洁准确地回答用户问题。"
-        if search:
-            sys_prompt += "\n下面会附带联网搜索的参考资料；请主要依据资料简要作答，不要输出任何搜索指令，也不要重复用户的问题。"
+        if small_ctx:
+            # 极小上下文模型（如 Ayane-Tiny 256 tokens）：只保留极短提示与最后一句用户输入，避免 400 超长
+            sys_prompt = _custom_sp.strip()[:40]
         else:
-            sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答。"
+            # 本地小模型难以遵循 [[SEARCH]] 工具协议；联网搜索改为后端预搜索后把精简参考资料放进系统提示词
+            sys_prompt = _custom_sp.strip() or "你是「宿主机资源监控」内置的 AI 助手，请用中文简洁准确地回答用户问题。"
+            if search:
+                sys_prompt += "\n下面会附带联网搜索的参考资料；请主要依据资料简要作答，不要输出任何搜索指令，也不要重复用户的问题。"
+            else:
+                sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答。"
     else:
         sys_prompt = _custom_sp.strip() or (
             "你是「宿主机资源监控」运维面板内置的 AI 助手。"
@@ -3799,16 +3831,24 @@ def ai_chat(payload):
             )
         else:
             sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答，不要输出 [[SEARCH]]。"
-    if think:
+    if think and not small_ctx:
         sys_prompt += "\n深度思考模式：先简要推理再给出最终答案，回答保持简洁。"
+    if small_ctx:
+        last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+        budget = max(12, int(model_ctx / 1.9) - len(sys_prompt) - 24)
+        messages = [{"role": "user", "content": last_user[:budget]}]
     convo = [{"role": "system", "content": sys_prompt}] + messages
+    gen_max = None
+    if small_ctx:
+        est_tok = int((len(sys_prompt) + 22 + sum(len(m["content"]) for m in messages)) * 1.9)
+        gen_max = max(16, min(180, model_ctx - est_tok - 8))
     t0 = time.time()
     searches = []
     reasoning_parts = []
     usage_total = {}
     final_reply = ""
-    rounds = cfg["max_rounds"] if (search and provider == "cloud") else 0
-    if search:
+    rounds = cfg["max_rounds"] if (search and provider == "cloud" and not small_ctx) else 0
+    if search and not small_ctx:
         q0 = re.sub(r"\s+", " ", messages[-1]["content"]).strip()[:120]
         res0 = web_search(q0, cfg["search_results"])
         searches.append(res0)
@@ -3826,7 +3866,7 @@ def ai_chat(payload):
                 convo.append({"role": "user", "content": "系统已自动执行联网搜索，结果如下：\n\n" + "\n".join(slines) +
                               "\n\n请基于以上搜索结果回答我上面的问题；如仍需更多信息可输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要输出 [[SEARCH]]）。"})
     rag_sources = []
-    if bool(payload.get("rag", False)):
+    if bool(payload.get("rag", False)) and not small_ctx:
         try:
             rag_sources = rag_search(messages[-1]["content"], 4)
         except Exception:  # noqa: BLE001
@@ -3839,7 +3879,7 @@ def ai_chat(payload):
             convo[0]["content"] = sys_prompt
     for rnd in range(rounds + 1):
         try:
-            reasoning, content, usage = _ai_call_model(cfg, base_url, api_key, real_model, convo, think, provider)
+            reasoning, content, usage = _ai_call_model(cfg, base_url, api_key, real_model, convo, think, provider, max_tokens=gen_max)
         except Exception as e:  # noqa: BLE001
             detail = str(e)[:200]
             if "timed out" in detail.lower() or "timeout" in detail.lower():
@@ -3921,14 +3961,20 @@ def ai_chat_stream(payload):
     except Exception as e:  # noqa: BLE001
         yield {"type": "error", "error": str(e)[:200]}
         return
+    model_ctx = _ai_model_ctx(cfg, real_model) if provider == "local" else 0
+    small_ctx = 0 < model_ctx <= 1024
     _custom_sp = _CFG.get("ai_system_prompt") if isinstance(_CFG.get("ai_system_prompt"), str) else ""
     if provider == "local":
-        # 本地小模型难以遵循 [[SEARCH]] 工具协议（会复读问题/循环搜索）；联网搜索改为后端预搜索后把精简参考资料放进系统提示词
-        sys_prompt = _custom_sp.strip() or "你是「宿主机资源监控」内置的 AI 助手，请用中文简洁准确地回答用户问题。"
-        if search:
-            sys_prompt += "\n下面会附带联网搜索的参考资料；请主要依据资料简要作答，不要输出任何搜索指令，也不要重复用户的问题。"
+        if small_ctx:
+            # 极小上下文模型（如 Ayane-Tiny 256 tokens）：只保留极短提示与最后一句用户输入，避免 400 超长
+            sys_prompt = _custom_sp.strip()[:40]
         else:
-            sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答。"
+            # 本地小模型难以遵循 [[SEARCH]] 工具协议；联网搜索改为后端预搜索后把精简参考资料放进系统提示词
+            sys_prompt = _custom_sp.strip() or "你是「宿主机资源监控」内置的 AI 助手，请用中文简洁准确地回答用户问题。"
+            if search:
+                sys_prompt += "\n下面会附带联网搜索的参考资料；请主要依据资料简要作答，不要输出任何搜索指令，也不要重复用户的问题。"
+            else:
+                sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答。"
     else:
         sys_prompt = _custom_sp.strip() or (
             "你是「宿主机资源监控」运维面板内置的 AI 助手。"
@@ -3941,16 +3987,24 @@ def ai_chat_stream(payload):
             )
         else:
             sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答，不要输出 [[SEARCH]]。"
-    if think:
+    if think and not small_ctx:
         sys_prompt += "\n深度思考模式：先简要推理再给出最终答案，回答保持简洁。"
+    if small_ctx:
+        last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+        budget = max(12, int(model_ctx / 1.9) - len(sys_prompt) - 24)
+        messages = [{"role": "user", "content": last_user[:budget]}]
     convo = [{"role": "system", "content": sys_prompt}] + messages
+    gen_max = None
+    if small_ctx:
+        est_tok = int((len(sys_prompt) + 22 + sum(len(m["content"]) for m in messages)) * 1.9)
+        gen_max = max(16, min(180, model_ctx - est_tok - 8))
     t0 = time.time()
     searches = []
     reasoning_parts = []
     usage_total = {}
     final_reply = ""
-    rounds = cfg["max_rounds"] if (search and provider == "cloud") else 0
-    if search:
+    rounds = cfg["max_rounds"] if (search and provider == "cloud" and not small_ctx) else 0
+    if search and not small_ctx:
         q0 = re.sub(r"\s+", " ", messages[-1]["content"]).strip()[:120]
         yield {"type": "status", "message": "正在联网搜索：%s" % q0}
         res0 = web_search(q0, cfg["search_results"])
@@ -3970,7 +4024,7 @@ def ai_chat_stream(payload):
                 convo.append({"role": "user", "content": "系统已自动执行联网搜索，结果如下：\n\n" + "\n".join(slines) +
                               "\n\n请基于以上搜索结果回答我上面的问题；如仍需更多信息可输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要输出 [[SEARCH]]）。"})
     rag_sources = []
-    if bool(payload.get("rag", False)):
+    if bool(payload.get("rag", False)) and not small_ctx:
         try:
             rag_sources = rag_search(messages[-1]["content"], 4)
         except Exception:  # noqa: BLE001
@@ -3992,7 +4046,7 @@ def ai_chat_stream(payload):
             body = {"model": real_model, "messages": convo, "stream": True, "max_tokens": 4096}
         else:
             body = {"model": real_model, "messages": convo,
-                    "temperature": 0.5 if think else 0.6, "max_tokens": 1200 if think else 600, "stream": True}
+                    "temperature": 0.5 if think else 0.6, "max_tokens": gen_max or (1200 if think else 600), "stream": True}
         req = urllib.request.Request(base_url + "/chat/completions", data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=cfg["timeout"]) as resp:
