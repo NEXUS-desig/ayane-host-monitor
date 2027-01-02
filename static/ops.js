@@ -1696,9 +1696,10 @@
     if (aiHistory[lastIdx] && aiHistory[lastIdx].live) box.scrollTop = box.scrollHeight;
   }
   async function aiSend(isRetry) {
+    const retry = (isRetry === true);
     if (aiBusy) return;
     const input = $("aiInput");
-    if (!isRetry) {
+    if (!retry) {
       const text = (input.value || "").trim();
       if (!text) return;
       input.value = "";
@@ -1803,9 +1804,9 @@
     const b = ev.target && ev.target.closest ? ev.target.closest("button[data-ai-retry]") : null;
     if (b) { ev.preventDefault(); aiSend(true); }
   });
-  bind("aiSend", "click", aiSend);
+  bind("aiSend", "click", () => aiSend(false));
   bind("aiInput", "keydown", (e) => {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); aiSend(); }
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); aiSend(false); }
   });
   bind("aiClear", "click", async () => {
     if (!(await uiConfirm(T("确定清空当前对话记录吗？"), { okText: T("清空") }))) return;
