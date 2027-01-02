@@ -45,7 +45,8 @@ Docker / libvirt 虚拟机启停、海外 IP 拦截（nftables）与数据库备
 - **网页 SSH 终端**：右上角「SSH 控制台」，WebSocket + PTY 直连本机 shell，一次性短期令牌鉴权
 - **AI 助手（本地大模型）**：服务器本机运行 `llama.cpp` `llama-server`（`deploy/ayane-llm.service`），以 **router 模式**（`--models-dir /opt/ayane-llm/models`）同时提供目录下所有 GGUF 模型（默认 DeepSeek-R1-Distill-Qwen-1.5B Q4_K_M，可再放入其它模型如 abliterated 无审查版本，面板「模型」下拉自动列出，按需加载），暴露 OpenAI 兼容 API（`http://127.0.0.1:8080/v1`）
   - 面板「AI 助手」页：多轮对话（历史存浏览器 localStorage）、模型选择、**深度思考**（展示模型 `reasoning_content` 推理过程）、**联网搜索**（模型输出 `[[SEARCH: 关键词]]` 时后端用 Bing RSS 检索并回填结果再回答，最多 3 轮）
-  - 接口：`GET /api/ai/status`、`GET /api/ai/search?q=&limit=`、`POST /api/ai/chat {messages, model?, think?, search?}`；`config.json` 可配 `ai_base_url`（默认 `http://127.0.0.1:8080/v1`）、`ai_api_key`、`ai_model`、`ai_timeout`、`ai_search_results`、`ai_max_rounds`
+  - 流式输出：`POST /api/ai/chat/stream`（SSE，实时推送 `status`/`search`/`reasoning`/`content`/`new_round`/`done` 事件，前端边思考边显示并带等待计时与「重试」按钮）
+  - 接口：`GET /api/ai/status`、`GET /api/ai/search?q=&limit=`、`POST /api/ai/chat {messages, model?, think?, search?}`、`POST /api/ai/chat/stream`；`config.json` 可配 `ai_base_url`（默认 `http://127.0.0.1:8080/v1`）、`ai_api_key`、`ai_model`、`ai_timeout`、`ai_search_results`、`ai_max_rounds`
 - **安全守护（恶意脚本防护）**：`tools/ayane-script-guard.py`（零依赖 Python 守护，systemd 常驻，默认每 60 秒扫描）
   - WebShell 扫描：网站目录脚本文件（php/jsp/asp/py/sh…）命中一句话木马 / 命令执行 / 混淆解码等特征 → 告警并自动隔离
   - 临时目录监控：`/tmp` `/var/tmp` `/dev/shm` 中的脚本与可执行文件，命中下载执行（curl|sh）、反弹 shell、crontab 注入、挖矿特征等 → 告警并自动隔离
