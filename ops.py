@@ -3619,6 +3619,13 @@ def ai_settings_get():
         "model": cfg["model"],
         "system_prompt": sp,
         "timeout": cfg["timeout"],
+        "temperature": _CFG.get("ai_temperature"),
+        "top_p": _CFG.get("ai_top_p"),
+        "max_tokens": _CFG.get("ai_max_tokens"),
+        "repeat_penalty": _CFG.get("ai_repeat_penalty"),
+        "threads": _CFG.get("ai_threads", 8),
+        "ctx_length": _CFG.get("ai_ctx_length", 4096),
+        "flash_attn": _CFG.get("ai_flash_attn"),
     }
 
 
@@ -3659,13 +3666,72 @@ def ai_settings_save(payload):
             if len(sp) > 8000:
                 return {"ok": False, "error": "系统提示词过长（上限 8000 字符）"}
             updates["ai_system_prompt"] = sp.strip()
+
+        def _opt_float(pk, ck, lo, hi, label):
+            if pk not in payload:
+                return None
+            v = payload.get(pk)
+            if v is None or (isinstance(v, str) and not v.strip()):
+                return (ck, None)
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                raise ValueError("%s 必须是数字" % label)
+            if fv != fv or fv < lo or fv > hi:
+                raise ValueError("%s 超出范围（%s ~ %s）" % (label, lo, hi))
+            return (ck, round(fv, 4))
+
+        def _opt_int(pk, ck, lo, hi, label):
+            if pk not in payload:
+                return None
+            v = payload.get(pk)
+            if v is None or (isinstance(v, str) and not v.strip()):
+                return (ck, None)
+            try:
+                fv = float(v)
+                if fv != int(fv):
+                    raise ValueError
+                iv = int(fv)
+            except (TypeError, ValueError):
+                raise ValueError("%s 必须是整数" % label)
+            if iv < lo or iv > hi:
+                raise ValueError("%s 超出范围（%s ~ %s）" % (label, lo, hi))
+            return (ck, iv)
+
+        try:
+            for pk, ck, lo, hi, label in (("temperature", "ai_temperature", 0.0, 2.0, "温度"),
+                                          ("top_p", "ai_top_p", 0.01, 1.0, "Top-P"),
+                                          ("repeat_penalty", "ai_repeat_penalty", 0.5, 2.0, "重复惩罚")):
+                r = _opt_float(pk, ck, lo, hi, label)
+                if r:
+                    updates[r[0]] = r[1]
+            for pk, ck, lo, hi, label in (("max_tokens", "ai_max_tokens", 16, 16384, "最大长度"),
+                                          ("threads", "ai_threads", 1, 32, "线程数"),
+                                          ("ctx_length", "ai_ctx_length", 512, 32768, "上下文长度")):
+                r = _opt_int(pk, ck, lo, hi, label)
+                if r:
+                    updates[r[0]] = r[1]
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        if "flash_attn" in payload:
+            fa = payload.get("flash_attn")
+            if isinstance(fa, str):
+                low = fa.strip().lower()
+                fa = True if low in ("on", "true", "1") else (False if low in ("off", "false", "0") else None)
+            updates["ai_flash_attn"] = True if fa is True else (False if fa is False else None)
+        _server_before = (int(_CFG.get("ai_threads") or 8), int(_CFG.get("ai_ctx_length") or 4096), _CFG.get("ai_flash_attn"))
         if updates:
             _write_panel_config(updates)
             _ai_cloud_cache["ts"] = 0.0
+        _server_after = (int(_CFG.get("ai_threads") or 8), int(_CFG.get("ai_ctx_length") or 4096), _CFG.get("ai_flash_attn"))
+        _restart_note = ""
+        if _server_after != _server_before:
+            ok_r, msg_r = _ai_apply_server_params()
+            _restart_note = ("；" + msg_r) if ok_r else ("；但" + msg_r)
     except OSError as e:
         return {"ok": False, "error": "保存设置失败：%s" % e}
     res = ai_settings_get()
-    res["message"] = "AI 设置已保存"
+    res["message"] = "AI 设置已保存" + _restart_note
     return res
 
 
@@ -3758,16 +3824,72 @@ def _ai_extract_reasoning(msg):
     return str(reasoning or "").strip(), str(content or "").strip()
 
 
+def _ai_num(key, lo, hi):
+    """读取数值型 AI 配置；未配置/非法/越界返回 None。"""
+    v = _CFG.get(key)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    if v != v or v < lo or v > hi:
+        return None
+    return v
+
+
+def _ai_apply_sampling(body, keep_temperature=False):
+    """把面板里自定义的温度 / top-p / 重复惩罚应用到请求体。"""
+    if not keep_temperature:
+        t = _ai_num("ai_temperature", 0.0, 2.0)
+        if t is not None:
+            body["temperature"] = float(t)
+    tp = _ai_num("ai_top_p", 0.01, 1.0)
+    if tp is not None:
+        body["top_p"] = float(tp)
+    rp = _ai_num("ai_repeat_penalty", 0.5, 2.0)
+    if rp is not None:
+        body["repeat_penalty"] = float(rp)
+
+
+def _ai_apply_server_params():
+    """把线程数 / 上下文长度 / Flash Attention 写入 systemd override 并重启本地 llama-server。"""
+    try:
+        threads = int(_ai_num("ai_threads", 1, 32) or 8)
+        ctx = int(_ai_num("ai_ctx_length", 512, 32768) or 4096)
+        fa = _CFG.get("ai_flash_attn")
+        args = ["/opt/ayane-llm/bin/llama-b12377/llama-server",
+                "--models-dir", "/opt/ayane-llm/models", "--models-max", "2",
+                "-t", str(threads), "-c", str(ctx)]
+        if fa is True:
+            args += ["--flash-attn", "on"]
+        elif fa is False:
+            args += ["--flash-attn", "off"]
+        args += ["--api-key-file", "/etc/ayane-llm/api_key", "--host", "127.0.0.1", "--port", "8080", "--jinja"]
+        d = "/etc/systemd/system/ayane-llm.service.d"
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "override.conf"), "w", encoding="utf-8") as f:
+            f.write("# managed by host-monitor AI settings\n[Service]\nExecStart=\nExecStart=" + " ".join(args) + "\n")
+        subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=20)
+        subprocess.run(["systemctl", "restart", "ayane-llm"], check=True, timeout=30)
+        time.sleep(1.5)
+        st = subprocess.run(["systemctl", "is-active", "ayane-llm"], capture_output=True, text=True, timeout=10).stdout.strip()
+        fa_txt = "on" if fa is True else ("off" if fa is False else "auto")
+        return st == "active", "已重启本地 llama-server 应用参数（-t %s，-c %s，flash-attn=%s）" % (threads, ctx, fa_txt)
+    except Exception as e:  # noqa: BLE001
+        return False, "应用本地服务参数失败：%s" % str(e)[:160]
+
+
 def _ai_call_model(cfg, base_url, api_key, model, messages, think, provider="local", max_tokens=None, stop=None, temperature=None):
     headers = {"Authorization": "Bearer " + api_key} if api_key else None
     body = {"model": model, "messages": messages, "stream": False}
     if provider == "cloud":
-        body["max_tokens"] = 4096
+        _umax = _ai_num("ai_max_tokens", 16, 16384)
+        body["max_tokens"] = int(max_tokens) if max_tokens else (int(_umax) if _umax else 4096)
+        if temperature is not None:
+            body["temperature"] = temperature
     else:
         body["temperature"] = temperature if temperature is not None else (0.5 if think else 0.6)
         body["max_tokens"] = int(max_tokens) if max_tokens else (1200 if think else 600)
         if stop:
             body["stop"] = list(stop)
+    _ai_apply_sampling(body, keep_temperature=(temperature is not None))
     _, data = _http_json(base_url + "/chat/completions", payload=body, timeout=cfg["timeout"], headers=headers)
     choices = data.get("choices") or []
     if not choices:
@@ -3799,9 +3921,31 @@ def _ai_smalltalk(query):
     return False
 
 
+_AI_SEARCH_INTENT = re.compile(
+    r"搜索|搜一下|搜下|查一下|查查|上网查|百度|google|必应|bing|新闻|最新|今天|今日|现在|实时|当前|最近|"
+    r"天气|气温|汇率|股价|股票|比分|赛程|油价|金价|价格|发布|版本|更新|今年|20[2-3]\d|几点|日期|星期几",
+    re.I,
+)
+_AI_NO_SEARCH = re.compile(
+    r"讲.{0,3}(笑话|故事|段子)|写.{0,6}(诗|作文|代码|函数|程序|文案|祝福|文案|小说|总结)|"
+    r"翻译|等于几|算一下|计算|解释一下|什么是|是什么|怎么写|怎么理解|举例|列.{0,2}举|",
+    re.I,
+)
+
+
+def _ai_need_web_search(query):
+    """只有确实需要外部/实时信息时才自动联网搜索；闲聊、创作、编程、概念解释等自足问题不搜，避免乱搜干扰回答。"""
+    s = str(query or "").strip()
+    if _ai_smalltalk(s) or len(s) < 4:
+        return False
+    if _AI_NO_SEARCH.search(s):
+        return False
+    return bool(_AI_SEARCH_INTENT.search(s))
+
+
 def _fit_local_convo(convo, model_ctx, want, k=1.5):
     """把本地模型的对话裁剪到上下文预算内（Qwen BPE 中文约 0.6~1 token/字，k=1.5 留足余量），返回安全的 max_tokens。"""
-    want = int(max(64, min(int(want or 384), model_ctx // 2, 512)))
+    want = int(max(64, min(int(want or 384), model_ctx // 2, 1024)))
 
     def _est(msgs):
         return int(sum(len(m.get("content") or "") for m in msgs) * k + len(msgs) * 12)
@@ -3852,9 +3996,11 @@ def ai_chat(payload):
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)[:200]}
     model_ctx = _ai_model_ctx(cfg, real_model) if provider == "local" else 0
-    if provider == "local" and (not model_ctx or model_ctx > 4096):
-        model_ctx = 4096  # llama-server 以 -c 4096 启动，实际单请求上下文上限 4096 token
     small_ctx = 0 < model_ctx <= 1024
+    if provider == "local":
+        _ctx_cap = int(_ai_num("ai_ctx_length", 512, 32768) or 4096)
+        if not model_ctx or model_ctx > _ctx_cap:
+            model_ctx = _ctx_cap
     _custom_sp = _CFG.get("ai_system_prompt") if isinstance(_CFG.get("ai_system_prompt"), str) else ""
     if provider == "local":
         if small_ctx:
@@ -3892,13 +4038,16 @@ def ai_chat(payload):
         est_tok = int((len(sys_prompt) + 18 + sum(len(m["content"]) for m in messages)) * 3.0)
         gen_max = max(8, min(120, model_ctx - est_tok - 6))
     skip_retrieval = _ai_smalltalk(messages[-1]["content"])
+    need_search = _ai_need_web_search(messages[-1]["content"])
     t0 = time.time()
     searches = []
     reasoning_parts = []
     usage_total = {}
     final_reply = ""
+    first_tok_t = None
+    tok_counter = 0
     rounds = cfg["max_rounds"] if (search and provider == "cloud" and not small_ctx and not skip_retrieval) else 0
-    if search and not small_ctx and not skip_retrieval:
+    if search and not small_ctx and not skip_retrieval and need_search:
         q0 = re.sub(r"\s+", " ", messages[-1]["content"]).strip()[:120]
         res0 = web_search(q0, cfg["search_results"])
         searches.append(res0)
@@ -3929,7 +4078,8 @@ def ai_chat(payload):
             sys_prompt += "\n\n请优先依据下面的参考资料准确回答，并尽量注明参考编号 [n]；如果资料没有提到相关内容，请明确说明资料未提及，不要编造。\n" + "\n".join(rlines)
             convo[0]["content"] = sys_prompt
     if provider == "local" and not small_ctx:
-        gen_max = _fit_local_convo(convo, model_ctx, gen_max or (512 if think else 384))
+        _umax = _ai_num("ai_max_tokens", 16, 16384)
+        gen_max = _fit_local_convo(convo, model_ctx, gen_max or _umax or (512 if think else 384))
     for rnd in range(rounds + 1):
         try:
             reasoning, content, usage = _ai_call_model(cfg, base_url, api_key, real_model, convo, think, provider, max_tokens=gen_max,
@@ -3968,6 +4118,11 @@ def ai_chat(payload):
             break
     if not final_reply:
         final_reply = "（模型没有返回内容，请重试或换一种问法）"
+    _tokens = int(usage_total.get("completion_tokens") or 0)
+    _secs = max(0.01, time.time() - t0)
+    _stats = {"tokens": _tokens, "seconds": round(_secs, 2),
+              "tps": round(_tokens / _secs, 1) if _tokens else 0.0,
+              "prompt_tokens": int(usage_total.get("prompt_tokens") or 0)}
     return {
         "ok": True,
         "reply": final_reply,
@@ -3976,6 +4131,7 @@ def ai_chat(payload):
         "rag_sources": rag_sources,
         "model": model,
         "elapsed_ms": int((time.time() - t0) * 1000),
+        "stats": _stats,
         "usage": usage_total,
     }
 
@@ -4017,9 +4173,11 @@ def ai_chat_stream(payload):
         yield {"type": "error", "error": str(e)[:200]}
         return
     model_ctx = _ai_model_ctx(cfg, real_model) if provider == "local" else 0
-    if provider == "local" and (not model_ctx or model_ctx > 4096):
-        model_ctx = 4096  # llama-server 以 -c 4096 启动，实际单请求上下文上限 4096 token
     small_ctx = 0 < model_ctx <= 1024
+    if provider == "local":
+        _ctx_cap = int(_ai_num("ai_ctx_length", 512, 32768) or 4096)
+        if not model_ctx or model_ctx > _ctx_cap:
+            model_ctx = _ctx_cap
     _custom_sp = _CFG.get("ai_system_prompt") if isinstance(_CFG.get("ai_system_prompt"), str) else ""
     if provider == "local":
         if small_ctx:
@@ -4057,13 +4215,16 @@ def ai_chat_stream(payload):
         est_tok = int((len(sys_prompt) + 18 + sum(len(m["content"]) for m in messages)) * 3.0)
         gen_max = max(8, min(120, model_ctx - est_tok - 6))
     skip_retrieval = _ai_smalltalk(messages[-1]["content"])
+    need_search = _ai_need_web_search(messages[-1]["content"])
     t0 = time.time()
     searches = []
     reasoning_parts = []
     usage_total = {}
     final_reply = ""
+    first_tok_t = None
+    tok_counter = 0
     rounds = cfg["max_rounds"] if (search and provider == "cloud" and not small_ctx and not skip_retrieval) else 0
-    if search and not small_ctx and not skip_retrieval:
+    if search and not small_ctx and not skip_retrieval and need_search:
         q0 = re.sub(r"\s+", " ", messages[-1]["content"]).strip()[:120]
         yield {"type": "status", "message": "正在联网搜索：%s" % q0}
         res0 = web_search(q0, cfg["search_results"])
@@ -4097,7 +4258,8 @@ def ai_chat_stream(payload):
             sys_prompt += "\n\n请优先依据下面的参考资料准确回答，并尽量注明参考编号 [n]；如果资料没有提到相关内容，请明确说明资料未提及，不要编造。\n" + "\n".join(rlines)
             convo[0]["content"] = sys_prompt
     if provider == "local" and not small_ctx:
-        gen_max = _fit_local_convo(convo, model_ctx, gen_max or (512 if think else 384))
+        _umax = _ai_num("ai_max_tokens", 16, 16384)
+        gen_max = _fit_local_convo(convo, model_ctx, gen_max or _umax or (512 if think else 384))
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
@@ -4105,13 +4267,19 @@ def ai_chat_stream(payload):
         round_reasoning = ""
         round_content = ""
         if provider == "cloud":
-            body = {"model": real_model, "messages": convo, "stream": True, "max_tokens": 4096}
+            _umax = _ai_num("ai_max_tokens", 16, 16384)
+            body = {"model": real_model, "messages": convo, "stream": True,
+                    "max_tokens": int(_umax) if _umax else 4096,
+                    "stream_options": {"include_usage": True}}
+            _ai_apply_sampling(body, keep_temperature=False)
         else:
             body = {"model": real_model, "messages": convo,
                     "temperature": 0.2 if small_ctx else (0.5 if think else 0.6),
-                    "max_tokens": gen_max or (1200 if think else 600), "stream": True}
+                    "max_tokens": gen_max or (1200 if think else 600), "stream": True,
+                    "stream_options": {"include_usage": True}}
             if small_ctx:
                 body["stop"] = ["\n\nuser:", "\nuser:"]
+            _ai_apply_sampling(body, keep_temperature=small_ctx)
         req = urllib.request.Request(base_url + "/chat/completions", data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=cfg["timeout"]) as resp:
@@ -4138,12 +4306,18 @@ def ai_chat_stream(payload):
                     rc = delta.get("reasoning_content") or delta.get("reasoning") or ""
                     if rc:
                         round_reasoning += rc
+                        if first_tok_t is None:
+                            first_tok_t = time.time()
+                        tok_counter += 1
                         yield {"type": "reasoning", "delta": rc}
                     ct = delta.get("content") or ""
                     if isinstance(ct, list):
                         ct = "".join(str(x.get("text", "")) for x in ct if isinstance(x, dict))
                     if ct:
                         round_content += ct
+                        if first_tok_t is None:
+                            first_tok_t = time.time()
+                        tok_counter += 1
                         yield {"type": "content", "delta": ct}
         except Exception as e:  # noqa: BLE001
             detail = str(e)[:200]
@@ -4177,6 +4351,11 @@ def ai_chat_stream(payload):
         break
     if not final_reply:
         final_reply = "（模型没有返回内容，请重试或换一种问法）"
+    _tokens = int(usage_total.get("completion_tokens") or 0) or tok_counter
+    _gen_secs = max(0.01, time.time() - (first_tok_t or t0))
+    _stats = {"tokens": _tokens, "seconds": round(_gen_secs, 2),
+              "tps": round(_tokens / _gen_secs, 1) if _tokens else 0.0,
+              "prompt_tokens": int(usage_total.get("prompt_tokens") or 0)}
     yield {
         "type": "done",
         "reply": final_reply,
@@ -4185,6 +4364,7 @@ def ai_chat_stream(payload):
         "rag_sources": rag_sources,
         "model": model,
         "elapsed_ms": int((time.time() - t0) * 1000),
+        "stats": _stats,
         "usage": usage_total,
     }
 

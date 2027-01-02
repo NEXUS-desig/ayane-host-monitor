@@ -1642,17 +1642,34 @@
     if ($("aiSetClearLocalKey")) $("aiSetClearLocalKey").checked = false;
     $("aiSetModel").value = j.model || "";
     $("aiSetPrompt").value = j.system_prompt || "";
+    const setNum = (id, v) => { const el = $(id); if (el) el.value = (v === null || v === undefined) ? "" : v; };
+    setNum("aiSetTemp", j.temperature);
+    setNum("aiSetTopP", j.top_p);
+    setNum("aiSetMaxTokens", j.max_tokens);
+    setNum("aiSetRepeat", j.repeat_penalty);
+    setNum("aiSetThreads", j.threads === null || j.threads === undefined ? 8 : j.threads);
+    setNum("aiSetCtx", j.ctx_length === null || j.ctx_length === undefined ? 4096 : j.ctx_length);
+    if ($("aiSetFlash")) $("aiSetFlash").value = j.flash_attn === true ? "on" : (j.flash_attn === false ? "off" : "");
     $("aiSetSub").textContent = j.cloud_key_configured ? T("云端 Key {mask}", { mask: j.cloud_key_masked || "" }) : T("未配置云端 Key");
     $("aiSetHint").textContent = T("设置保存在服务器 config.json，保存后立即生效");
   }
   bind("aiSetReload", "click", () => aiLoadSettings());
   bind("aiSetSave", "click", async () => {
     const btn = $("aiSetSave");
+    const numVal = (id) => { const el = $(id); if (!el) return ""; const v = String(el.value || "").trim(); return v === "" ? "" : Number(v); };
+    const faSel = $("aiSetFlash") ? $("aiSetFlash").value : "";
     const payload = {
       local_base_url: $("aiSetLocalBase").value.trim(),
       cloud_base_url: $("aiSetCloudBase").value.trim(),
       model: $("aiSetModel").value.trim(),
       system_prompt: $("aiSetPrompt").value,
+      temperature: numVal("aiSetTemp"),
+      top_p: numVal("aiSetTopP"),
+      max_tokens: numVal("aiSetMaxTokens"),
+      repeat_penalty: numVal("aiSetRepeat"),
+      threads: numVal("aiSetThreads"),
+      ctx_length: numVal("aiSetCtx"),
+      flash_attn: faSel === "on" ? true : (faSel === "off" ? false : null),
     };
     const key = $("aiSetKey").value.trim();
     if (key) payload.api_key = key;
@@ -1711,6 +1728,7 @@
         inner += '<details class="ai-src-wrap" open><summary>' + esc(T("知识库引用（{n} 条）", { n: m.rags.length })) + "</summary>" + ritems + "</details>";
       }
       if (m.content) inner += '<div>' + esc(m.content || "") + "</div>";
+      if (m.stats && m.stats.tokens) inner += '<div class="ai-stats" style="margin-top:6px;font-size:11px;color:var(--muted);opacity:.9">⚡ ' + esc(String((m.stats.tps || 0).toFixed ? m.stats.tps.toFixed(1) : m.stats.tps)) + ' Token/s · ' + esc(T("总计 {n} Token", { n: m.stats.tokens })) + "</div>";
       if (m.error) inner += '<div style="margin-top:8px"><button class="ctrl" type="button" data-ai-retry="1">↻ ' + esc(T("重试")) + "</button></div>";
       return '<div class="ai-msg assistant' + (m.error ? " err" : "") + '">' + inner + "</div>";
     }).join("");
@@ -1745,7 +1763,7 @@
     sendBtn.disabled = false;
     sendBtn.dataset.busy = "1";
     sendBtn.textContent = T("停止思考");
-    const live = { role: "assistant", content: "", reasoning: "", searches: [], ts: Date.now(), live: true, status: "" };
+    const live = { role: "assistant", content: "", reasoning: "", searches: [], ts: Date.now(), live: true, status: "", stats: null, _tc: 0, _ft: 0 };
     aiHistory.push(live);
     aiRender();
     const t0 = Date.now();
@@ -1788,8 +1806,8 @@
           if (!line) continue;
           let ev;
           try { ev = JSON.parse(line.slice(5).trim()); } catch (e) { continue; }
-          if (ev.type === "reasoning") { live.reasoning += ev.delta || ""; scheduleRender(); }
-          else if (ev.type === "content") { live.content += ev.delta || ""; scheduleRender(); }
+          if (ev.type === "reasoning") { live.reasoning += ev.delta || ""; if (!live._ft) live._ft = Date.now(); live._tc++; scheduleRender(); }
+          else if (ev.type === "content") { live.content += ev.delta || ""; if (!live._ft) live._ft = Date.now(); live._tc++; scheduleRender(); }
           else if (ev.type === "status") { live.status = ev.message || ""; scheduleRender(); }
           else if (ev.type === "search") { live.searches.push({ query: ev.query || "", results: ev.results || [] }); scheduleRender(); }
           else if (ev.type === "rag") { live.rags = ev.sources || []; scheduleRender(); }
@@ -1803,6 +1821,7 @@
         live.reasoning = doneEv.reasoning || live.reasoning || "";
         if (doneEv.searches && doneEv.searches.length) live.searches = doneEv.searches;
         if (doneEv.rag_sources) live.rags = doneEv.rag_sources;
+        if (doneEv.stats) live.stats = doneEv.stats;
         finished = true;
       } else if (!live.content && !live.reasoning) {
         live.error = true;
@@ -1826,6 +1845,11 @@
       }
     } finally {
       clearInterval(timer);
+      if (!live.stats && live._tc) {
+        const secs = Math.max(0.01, (Date.now() - (live._ft || t0)) / 1000);
+        live.stats = { tokens: live._tc, seconds: Math.round(secs * 100) / 100, tps: Math.round((live._tc / secs) * 10) / 10 };
+      }
+      delete live._tc; delete live._ft;
       delete live.live; delete live.status;
       aiBusy = false;
       aiAbort = null;

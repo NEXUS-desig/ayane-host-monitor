@@ -833,6 +833,18 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
           <div><div class="panel-hint" style="margin:0 0 4px">默认模型</div><input class="fm-input" id="aiSetModel" list="aiSetModelList" placeholder="cloud/deepseek-flash" spellcheck="false" autocomplete="off"><datalist id="aiSetModelList"></datalist></div>
         </div>
         <div style="margin-top:10px">
+          <div class="panel-hint" style="margin:0 0 4px">生成参数（留空 = 自动/默认；线程数、上下文长度、Flash Attention 修改保存后会重启本地 llama-server 生效）</div>
+          <div class="kv-grid">
+            <div><div class="panel-hint" style="margin:0 0 4px">温度 temperature（0 ~ 2）</div><input class="fm-input" id="aiSetTemp" type="number" step="0.05" min="0" max="2" placeholder="自动（本地 0.6 / 思考 0.5）" autocomplete="off"></div>
+            <div><div class="panel-hint" style="margin:0 0 4px">Top-P（0.01 ~ 1）</div><input class="fm-input" id="aiSetTopP" type="number" step="0.05" min="0.01" max="1" placeholder="自动（如 0.9）" autocomplete="off"></div>
+            <div><div class="panel-hint" style="margin:0 0 4px">最大长度 max_tokens（16 ~ 16384）</div><input class="fm-input" id="aiSetMaxTokens" type="number" step="16" min="16" max="16384" placeholder="自动（本地约 384-512 / 云端 4096）" autocomplete="off"></div>
+            <div><div class="panel-hint" style="margin:0 0 4px">重复惩罚 repeat_penalty（0.5 ~ 2）</div><input class="fm-input" id="aiSetRepeat" type="number" step="0.05" min="0.5" max="2" placeholder="自动（如 1.1）" autocomplete="off"></div>
+            <div><div class="panel-hint" style="margin:0 0 4px">线程数 -t（1 ~ 32）</div><input class="fm-input" id="aiSetThreads" type="number" step="1" min="1" max="32" placeholder="8" autocomplete="off"></div>
+            <div><div class="panel-hint" style="margin:0 0 4px">上下文长度 -c（512 ~ 32768）</div><input class="fm-input" id="aiSetCtx" type="number" step="512" min="512" max="32768" placeholder="4096" autocomplete="off"></div>
+            <div><div class="panel-hint" style="margin:0 0 4px">Flash Attention</div><select class="fm-input" id="aiSetFlash"><option value="">自动（推荐）</option><option value="on">开启 on</option><option value="off">关闭 off</option></select></div>
+          </div>
+        </div>
+        <div style="margin-top:10px">
           <div class="panel-hint" style="margin:0 0 4px">系统提示词（留空使用默认；联网搜索 / 深度思考相关指令会自动追加在后面）</div>
           <textarea id="aiSetPrompt" class="fm-editor" style="min-height:84px" spellcheck="false" placeholder="例如：你是我的私人运维助手，回答要简洁直接，代码用 Markdown 代码块。"></textarea>
         </div>
@@ -852,13 +864,13 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
         <div class="ai-bar">
           <label>模型 <select class="ctrl" id="aiModel"></select></label>
           <label><input type="checkbox" id="aiThink" checked> 深度思考</label>
-          <label><input type="checkbox" id="aiSearch" checked> 联网搜索</label>
+          <label><input type="checkbox" id="aiSearch"> 联网搜索</label>
           <label><input type="checkbox" id="aiRag" checked> 知识库</label>
           <button class="ctrl" id="aiClear" type="button">清空对话</button>
           <button class="ctrl" id="aiRefresh" type="button">刷新状态</button>
           <span class="panel-hint" id="aiRagInfo" style="margin:0"></span>
         </div>
-        <div class="panel-hint" id="aiHint">云端模型（☁）走 DeepSeek 官方 API，实测 deepseek-flash ≈130 tok/s、deepseek-v4-pro ≈78 tok/s（每秒远超 60 token）；本地模型受 CPU 限制（1.5B ≈19 tok/s，9B ≈2.5 tok/s）。可在上方「AI 设置」里随时修改 API 地址 / Key / 默认模型 / 系统提示词。</div>
+        <div class="panel-hint" id="aiHint">云端模型（☁）走 DeepSeek 官方 API，deepseek-flash ≈130 tok/s、deepseek-v4-pro ≈78 tok/s；本地模型受 CPU 限制（Ayane-Chat 1.5B ≈8–9 tok/s）。可在上方「AI 设置」里自定义温度 / Top-P / 最大长度 / 重复惩罚 / 线程数 / 上下文长度 / Flash Attention / 系统提示词；每次回答结束会显示生成速度与总 Token 数。</div>
         <div class="ai-log" id="aiLog" style="margin-top:10px"></div>
         <div class="ai-compose">
           <textarea id="aiInput" placeholder="输入问题…（Ctrl+Enter 发送）" spellcheck="false"></textarea>
@@ -955,7 +967,7 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
 <script src="/static/xterm.js"></script>
 <script src="/static/addon-fit.js"></script>
-<script src="/static/ayane-i18n-data.js?v=20270102d"></script>
+<script src="/static/ayane-i18n-data.js?v=20270103a"></script>
 <script src="/static/ayane-i18n.js?v=20261231a"></script>
 <script>
 (function(){
@@ -1416,6 +1428,6 @@ window.addEventListener("resize",()=>{ if(termOverlay.classList.contains("open")
 window.addEventListener("ayane:lang",()=>{ try{ if(typeof fetchData==="function" && !paused) fetchData(); }catch(e){} });
 })();
 </script>
-<script src="/static/ops.js?v=20270102d"></script>
+<script src="/static/ops.js?v=20270103a"></script>
 </body>
 </html>
