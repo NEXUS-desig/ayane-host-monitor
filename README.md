@@ -48,7 +48,8 @@ Docker / libvirt 虚拟机启停、海外 IP 拦截（nftables）与数据库备
   - 流式输出：`POST /api/ai/chat/stream`（SSE，实时推送 `status`/`search`/`reasoning`/`content`/`new_round`/`done` 事件，前端边思考边显示并带等待计时与「重试」按钮）
   - 云端模型：支持接入 OpenAI 兼容云端 API（如 DeepSeek 官方 `https://api.deepseek.com`）。`config.json` 配置 `ai_cloud_base_url`、`ai_cloud_api_key` 后，`/api/ai/status` 会把云端模型以 `cloud/<id>` 前缀并入模型下拉（例如 `cloud/deepseek-flash` 即 DeepSeek-V4.1-Flash、`cloud/deepseek-v4-pro`），选择后对话/流式思考/联网搜索走与本地模型同一套流程；`ai_model: "cloud/deepseek-flash"` 可设为默认
   - 网页内设置：AI 助手页顶部「AI 设置（API / 提示词）」面板可随时修改并保存——本地 AI 地址、云端 API 地址、云端 API Key（回显为遮罩，留空保持不变或勾选清除）、默认模型、系统提示词（自定义角色提示词，联网搜索/深度思考指令仍自动追加），保存后写入服务器 `config.json`（保持 600 权限）并立即生效
-  - 接口：`GET /api/ai/settings`、`POST /api/ai/settings {local_base_url?, cloud_base_url?, api_key?, clear_api_key?, model?, system_prompt?}`、`GET /api/ai/status`、`GET /api/ai/search?q=&limit=`、`POST /api/ai/chat {messages, model?, think?, search?}`、`POST /api/ai/chat/stream`；`config.json` 可配 `ai_base_url`（默认 `http://127.0.0.1:8080/v1`）、`ai_api_key`、`ai_model`、`ai_timeout`、`ai_search_results`、`ai_max_rounds`
+  - 本地 llama-server 可用 `--api-key-file /etc/ayane-llm/api_key` 启用 Bearer 鉴权；对应面板「本地 API Key」（config `ai_api_key`，只回显遮罩，可更新/清除）
+  - 接口：`GET /api/ai/settings`、`POST /api/ai/settings {local_base_url?, local_api_key?, clear_local_api_key?, cloud_base_url?, api_key?, clear_api_key?, model?, system_prompt?}`、`GET /api/ai/status`、`GET /api/ai/search?q=&limit=`、`POST /api/ai/chat {messages, model?, think?, search?}`、`POST /api/ai/chat/stream`；`config.json` 可配 `ai_base_url`（默认 `http://127.0.0.1:8080/v1`）、`ai_api_key`、`ai_model`、`ai_timeout`、`ai_search_results`、`ai_max_rounds`
 - **安全守护（恶意脚本防护）**：`tools/ayane-script-guard.py`（零依赖 Python 守护，systemd 常驻，默认每 60 秒扫描）
   - WebShell 扫描：网站目录脚本文件（php/jsp/asp/py/sh…）命中一句话木马 / 命令执行 / 混淆解码等特征 → 告警并自动隔离
   - 临时目录监控：`/tmp` `/var/tmp` `/dev/shm` 中的脚本与可执行文件，命中下载执行（curl|sh）、反弹 shell、crontab 注入、挖矿特征等 → 告警并自动隔离

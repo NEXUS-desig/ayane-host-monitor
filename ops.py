@@ -3579,9 +3579,12 @@ def ai_settings_get():
     cfg = _ai_cfg()
     key = cfg.get("cloud_api_key") or ""
     sp = _CFG.get("ai_system_prompt") if isinstance(_CFG.get("ai_system_prompt"), str) else ""
+    lkey = cfg.get("api_key") or ""
     return {
         "ok": True,
         "local_base_url": cfg["base_url"],
+        "local_key_configured": bool(lkey),
+        "local_key_masked": _ai_mask_key(lkey),
         "cloud_base_url": cfg["cloud_base_url"],
         "cloud_key_configured": bool(key),
         "cloud_key_masked": _ai_mask_key(key),
@@ -3604,12 +3607,19 @@ def ai_settings_save(payload):
             if len(v) > 300 or (v and not re.match(r"^https?://", v, re.I)):
                 return {"ok": False, "error": "云端 API 地址需以 http:// 或 https:// 开头，且不超过 300 字符"}
             updates["ai_cloud_base_url"] = v
+        if payload.get("clear_local_api_key") is True:
+            updates["ai_api_key"] = ""
+        elif isinstance(payload.get("local_api_key"), str) and payload["local_api_key"].strip():
+            k = payload["local_api_key"].strip()
+            if len(k) > 300 or any(ch.isspace() for ch in k):
+                return {"ok": False, "error": "本地 API Key 格式不正确（不能包含空白字符）"}
+            updates["ai_api_key"] = k
         if payload.get("clear_api_key") is True:
             updates["ai_cloud_api_key"] = ""
         elif isinstance(payload.get("api_key"), str) and payload["api_key"].strip():
             k = payload["api_key"].strip()
             if len(k) > 300 or any(ch.isspace() for ch in k):
-                return {"ok": False, "error": "API Key 格式不正确（不能包含空白字符）"}
+                return {"ok": False, "error": "云端 API Key 格式不正确（不能包含空白字符）"}
             updates["ai_cloud_api_key"] = k
         if isinstance(payload.get("model"), str):
             m = payload["model"].strip()

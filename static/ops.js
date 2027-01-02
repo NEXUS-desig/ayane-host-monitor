@@ -1618,6 +1618,12 @@
     keyEl.value = "";
     keyEl.placeholder = j.cloud_key_configured ? T("已配置（{mask}），留空保持不变", { mask: j.cloud_key_masked || "****" }) : T("未配置；填入 API Key 后保存");
     $("aiSetClearKey").checked = false;
+    const lkeyEl = $("aiSetLocalKey");
+    if (lkeyEl) {
+      lkeyEl.value = "";
+      lkeyEl.placeholder = j.local_key_configured ? T("已配置（{mask}），留空保持不变", { mask: j.local_key_masked || "****" }) : T("未配置（本地 llama-server 未启用 API Key 时无需填写）");
+    }
+    if ($("aiSetClearLocalKey")) $("aiSetClearLocalKey").checked = false;
     $("aiSetModel").value = j.model || "";
     $("aiSetPrompt").value = j.system_prompt || "";
     $("aiSetSub").textContent = j.cloud_key_configured ? T("云端 Key {mask}", { mask: j.cloud_key_masked || "" }) : T("未配置云端 Key");
@@ -1635,6 +1641,9 @@
     const key = $("aiSetKey").value.trim();
     if (key) payload.api_key = key;
     if ($("aiSetClearKey").checked) payload.clear_api_key = true;
+    const lkey = ($("aiSetLocalKey") && $("aiSetLocalKey").value.trim()) || "";
+    if (lkey) payload.local_api_key = lkey;
+    if ($("aiSetClearLocalKey") && $("aiSetClearLocalKey").checked) payload.clear_local_api_key = true;
     busy(btn, true, T("保存中…"));
     const r = await post("/api/ai/settings", payload);
     busy(btn, false);

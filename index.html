@@ -827,6 +827,7 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
       <div class="panel-pad">
         <div class="kv-grid">
           <div><div class="panel-hint" style="margin:0 0 4px">本地 AI 地址（llama.cpp）</div><input class="fm-input" id="aiSetLocalBase" placeholder="http://127.0.0.1:8080/v1" spellcheck="false" autocomplete="off"></div>
+          <div><div class="panel-hint" style="margin:0 0 4px">本地 API Key（llama-server --api-key）</div><input class="fm-input" id="aiSetLocalKey" type="password" placeholder="留空 = 保持不变" spellcheck="false" autocomplete="new-password"></div>
           <div><div class="panel-hint" style="margin:0 0 4px">云端 API 地址（OpenAI 兼容）</div><input class="fm-input" id="aiSetCloudBase" placeholder="https://api.deepseek.com" spellcheck="false" autocomplete="off"></div>
           <div><div class="panel-hint" style="margin:0 0 4px">云端 API Key</div><input class="fm-input" id="aiSetKey" type="password" placeholder="留空 = 保持不变" spellcheck="false" autocomplete="new-password"></div>
           <div><div class="panel-hint" style="margin:0 0 4px">默认模型</div><input class="fm-input" id="aiSetModel" list="aiSetModelList" placeholder="cloud/deepseek-flash" spellcheck="false" autocomplete="off"><datalist id="aiSetModelList"></datalist></div>
@@ -838,7 +839,8 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
         <div class="fm-bar" style="margin-top:8px;margin-bottom:0">
           <button class="ctrl primary" id="aiSetSave" type="button">保存设置</button>
           <button class="ctrl" id="aiSetReload" type="button">重新加载</button>
-          <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px"><input type="checkbox" id="aiSetClearKey"> 清除已保存的 Key</label>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px"><input type="checkbox" id="aiSetClearKey"> 清除已保存的云端 Key</label>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px"><input type="checkbox" id="aiSetClearLocalKey"> 清除已保存的本地 Key</label>
           <span class="panel-hint" id="aiSetHint" style="margin:0"></span>
         </div>
       </div>
