@@ -3736,7 +3736,7 @@ def _ai_call_model(cfg, base_url, api_key, model, messages, think, provider="loc
     if provider == "cloud":
         body["max_tokens"] = 4096
     else:
-        body["temperature"] = 0.6 if think else 0.7
+        body["temperature"] = 0.5 if think else 0.6
         body["max_tokens"] = 1200 if think else 600
     _, data = _http_json(base_url + "/chat/completions", payload=body, timeout=cfg["timeout"], headers=headers)
     choices = data.get("choices") or []
@@ -3778,17 +3778,25 @@ def ai_chat(payload):
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)[:200]}
     _custom_sp = _CFG.get("ai_system_prompt") if isinstance(_CFG.get("ai_system_prompt"), str) else ""
-    sys_prompt = _custom_sp.strip() or (
-        "你是「宿主机资源监控」运维面板内置的 AI 助手。"
-        "请用中文简洁准确地回答用户问题，必要时分点说明；给出服务器命令时务必谨慎并说明风险。"
-    )
-    if search:
-        sys_prompt += (
-            "\n你可以联网搜索：当你需要实时或未知信息时，只输出一行搜索指令，格式严格为 [[SEARCH: 搜索关键词]]，"
-            "不要额外解释；系统会把搜索结果发给你，你再据此回答。不需要搜索时直接回答，不要输出 [[SEARCH]]。"
-        )
+    if provider == "local":
+        # 本地小模型难以遵循 [[SEARCH]] 工具协议（会复读问题/循环搜索）；联网搜索改为后端预搜索后把精简参考资料放进系统提示词
+        sys_prompt = _custom_sp.strip() or "你是「宿主机资源监控」内置的 AI 助手，请用中文简洁准确地回答用户问题。"
+        if search:
+            sys_prompt += "\n下面会附带联网搜索的参考资料；请主要依据资料简要作答，不要输出任何搜索指令，也不要重复用户的问题。"
+        else:
+            sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答。"
     else:
-        sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答，不要输出 [[SEARCH]]。"
+        sys_prompt = _custom_sp.strip() or (
+            "你是「宿主机资源监控」运维面板内置的 AI 助手。"
+            "请用中文简洁准确地回答用户问题，必要时分点说明；给出服务器命令时务必谨慎并说明风险。"
+        )
+        if search:
+            sys_prompt += (
+                "\n你可以联网搜索：当你需要实时或未知信息时，只输出一行搜索指令，格式严格为 [[SEARCH: 搜索关键词]]，"
+                "不要额外解释；系统会把搜索结果发给你，你再据此回答。不需要搜索时直接回答，不要输出 [[SEARCH]]。"
+            )
+        else:
+            sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答，不要输出 [[SEARCH]]。"
     if think:
         sys_prompt += "\n深度思考模式：先简要推理再给出最终答案，回答保持简洁。"
     convo = [{"role": "system", "content": sys_prompt}] + messages
@@ -3797,17 +3805,24 @@ def ai_chat(payload):
     reasoning_parts = []
     usage_total = {}
     final_reply = ""
-    rounds = cfg["max_rounds"] if search else 0
+    rounds = cfg["max_rounds"] if (search and provider == "cloud") else 0
     if search:
         q0 = re.sub(r"\s+", " ", messages[-1]["content"]).strip()[:120]
         res0 = web_search(q0, cfg["search_results"])
         searches.append(res0)
         if res0.get("results"):
-            slines = ["【自动联网搜索：%s】" % q0]
-            for i, it in enumerate(res0["results"], 1):
-                slines.append("%d. %s\n   %s\n   %s" % (i, it["title"], it["url"], it["snippet"]))
-            convo.append({"role": "user", "content": "系统已自动执行联网搜索，结果如下：\n\n" + "\n".join(slines) +
-                          "\n\n请基于以上搜索结果回答我上面的问题；如仍需更多信息可输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要输出 [[SEARCH]]）。"})
+            if provider == "local":
+                clines = ["【联网搜索参考资料：%s】" % q0]
+                for i, it in enumerate(res0["results"][:4], 1):
+                    clines.append("%d. %s：%s" % (i, (it.get("title") or "")[:60], (it.get("snippet") or "")[:160]))
+                sys_prompt += "\n\n" + "\n".join(clines)
+                convo[0]["content"] = sys_prompt
+            else:
+                slines = ["【自动联网搜索：%s】" % q0]
+                for i, it in enumerate(res0["results"], 1):
+                    slines.append("%d. %s\n   %s\n   %s" % (i, it["title"], it["url"], it["snippet"]))
+                convo.append({"role": "user", "content": "系统已自动执行联网搜索，结果如下：\n\n" + "\n".join(slines) +
+                              "\n\n请基于以上搜索结果回答我上面的问题；如仍需更多信息可输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要输出 [[SEARCH]]）。"})
     for rnd in range(rounds + 1):
         try:
             reasoning, content, usage = _ai_call_model(cfg, base_url, api_key, real_model, convo, think, provider)
@@ -3892,17 +3907,25 @@ def ai_chat_stream(payload):
         yield {"type": "error", "error": str(e)[:200]}
         return
     _custom_sp = _CFG.get("ai_system_prompt") if isinstance(_CFG.get("ai_system_prompt"), str) else ""
-    sys_prompt = _custom_sp.strip() or (
-        "你是「宿主机资源监控」运维面板内置的 AI 助手。"
-        "请用中文简洁准确地回答用户问题，必要时分点说明；给出服务器命令时务必谨慎并说明风险。"
-    )
-    if search:
-        sys_prompt += (
-            "\n你可以联网搜索：当你需要实时或未知信息时，只输出一行搜索指令，格式严格为 [[SEARCH: 搜索关键词]]，"
-            "不要额外解释；系统会把搜索结果发给你，你再据此回答。不需要搜索时直接回答，不要输出 [[SEARCH]]。"
-        )
+    if provider == "local":
+        # 本地小模型难以遵循 [[SEARCH]] 工具协议（会复读问题/循环搜索）；联网搜索改为后端预搜索后把精简参考资料放进系统提示词
+        sys_prompt = _custom_sp.strip() or "你是「宿主机资源监控」内置的 AI 助手，请用中文简洁准确地回答用户问题。"
+        if search:
+            sys_prompt += "\n下面会附带联网搜索的参考资料；请主要依据资料简要作答，不要输出任何搜索指令，也不要重复用户的问题。"
+        else:
+            sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答。"
     else:
-        sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答，不要输出 [[SEARCH]]。"
+        sys_prompt = _custom_sp.strip() or (
+            "你是「宿主机资源监控」运维面板内置的 AI 助手。"
+            "请用中文简洁准确地回答用户问题，必要时分点说明；给出服务器命令时务必谨慎并说明风险。"
+        )
+        if search:
+            sys_prompt += (
+                "\n你可以联网搜索：当你需要实时或未知信息时，只输出一行搜索指令，格式严格为 [[SEARCH: 搜索关键词]]，"
+                "不要额外解释；系统会把搜索结果发给你，你再据此回答。不需要搜索时直接回答，不要输出 [[SEARCH]]。"
+            )
+        else:
+            sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答，不要输出 [[SEARCH]]。"
     if think:
         sys_prompt += "\n深度思考模式：先简要推理再给出最终答案，回答保持简洁。"
     convo = [{"role": "system", "content": sys_prompt}] + messages
@@ -3911,7 +3934,7 @@ def ai_chat_stream(payload):
     reasoning_parts = []
     usage_total = {}
     final_reply = ""
-    rounds = cfg["max_rounds"] if search else 0
+    rounds = cfg["max_rounds"] if (search and provider == "cloud") else 0
     if search:
         q0 = re.sub(r"\s+", " ", messages[-1]["content"]).strip()[:120]
         yield {"type": "status", "message": "正在联网搜索：%s" % q0}
@@ -3919,11 +3942,18 @@ def ai_chat_stream(payload):
         searches.append(res0)
         yield {"type": "search", "query": q0, "ok": bool(res0.get("ok")), "results": (res0.get("results") or [])[:6]}
         if res0.get("results"):
-            slines = ["【自动联网搜索：%s】" % q0]
-            for i, it in enumerate(res0["results"], 1):
-                slines.append("%d. %s\n   %s\n   %s" % (i, it["title"], it["url"], it["snippet"]))
-            convo.append({"role": "user", "content": "系统已自动执行联网搜索，结果如下：\n\n" + "\n".join(slines) +
-                          "\n\n请基于以上搜索结果回答我上面的问题；如仍需更多信息可输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要输出 [[SEARCH]]）。"})
+            if provider == "local":
+                clines = ["【联网搜索参考资料：%s】" % q0]
+                for i, it in enumerate(res0["results"][:4], 1):
+                    clines.append("%d. %s：%s" % (i, (it.get("title") or "")[:60], (it.get("snippet") or "")[:160]))
+                sys_prompt += "\n\n" + "\n".join(clines)
+                convo[0]["content"] = sys_prompt
+            else:
+                slines = ["【自动联网搜索：%s】" % q0]
+                for i, it in enumerate(res0["results"], 1):
+                    slines.append("%d. %s\n   %s\n   %s" % (i, it["title"], it["url"], it["snippet"]))
+                convo.append({"role": "user", "content": "系统已自动执行联网搜索，结果如下：\n\n" + "\n".join(slines) +
+                              "\n\n请基于以上搜索结果回答我上面的问题；如仍需更多信息可输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要输出 [[SEARCH]]）。"})
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
@@ -3934,7 +3964,7 @@ def ai_chat_stream(payload):
             body = {"model": real_model, "messages": convo, "stream": True, "max_tokens": 4096}
         else:
             body = {"model": real_model, "messages": convo,
-                    "temperature": 0.6 if think else 0.7, "max_tokens": 1200 if think else 600, "stream": True}
+                    "temperature": 0.5 if think else 0.6, "max_tokens": 1200 if think else 600, "stream": True}
         req = urllib.request.Request(base_url + "/chat/completions", data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=cfg["timeout"]) as resp:
