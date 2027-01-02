@@ -46,6 +46,7 @@ Docker / libvirt 虚拟机启停、海外 IP 拦截（nftables）与数据库备
 - **AI 助手（本地大模型）**：服务器本机运行 `llama.cpp` `llama-server`（`deploy/ayane-llm.service`），以 **router 模式**（`--models-dir /opt/ayane-llm/models`）同时提供目录下所有 GGUF 模型（默认 DeepSeek-R1-Distill-Qwen-1.5B Q4_K_M，可再放入其它模型如 abliterated 无审查版本，面板「模型」下拉自动列出，按需加载），暴露 OpenAI 兼容 API（`http://127.0.0.1:8080/v1`）
   - 面板「AI 助手」页：多轮对话（历史存浏览器 localStorage）、模型选择、**深度思考**（展示模型 `reasoning_content` 推理过程）、**联网搜索**（模型输出 `[[SEARCH: 关键词]]` 时后端用 Bing RSS 检索并回填结果再回答，最多 3 轮）
   - 流式输出：`POST /api/ai/chat/stream`（SSE，实时推送 `status`/`search`/`reasoning`/`content`/`new_round`/`done` 事件，前端边思考边显示并带等待计时与「重试」按钮）
+  - 云端模型：支持接入 OpenAI 兼容云端 API（如 DeepSeek 官方 `https://api.deepseek.com`）。`config.json` 配置 `ai_cloud_base_url`、`ai_cloud_api_key` 后，`/api/ai/status` 会把云端模型以 `cloud/<id>` 前缀并入模型下拉（例如 `cloud/deepseek-flash` 即 DeepSeek-V4.1-Flash、`cloud/deepseek-v4-pro`），选择后对话/流式思考/联网搜索走与本地模型同一套流程；`ai_model: "cloud/deepseek-flash"` 可设为默认
   - 接口：`GET /api/ai/status`、`GET /api/ai/search?q=&limit=`、`POST /api/ai/chat {messages, model?, think?, search?}`、`POST /api/ai/chat/stream`；`config.json` 可配 `ai_base_url`（默认 `http://127.0.0.1:8080/v1`）、`ai_api_key`、`ai_model`、`ai_timeout`、`ai_search_results`、`ai_max_rounds`
 - **安全守护（恶意脚本防护）**：`tools/ayane-script-guard.py`（零依赖 Python 守护，systemd 常驻，默认每 60 秒扫描）
   - WebShell 扫描：网站目录脚本文件（php/jsp/asp/py/sh…）命中一句话木马 / 命令执行 / 混淆解码等特征 → 告警并自动隔离

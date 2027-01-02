@@ -3474,6 +3474,8 @@ def _ai_cfg():
         "timeout": max(30, min(1200, timeout)),
         "search_results": max(1, min(10, results)),
         "max_rounds": max(1, min(5, rounds)),
+        "cloud_base_url": pick("ai_cloud_base_url", "https://api.deepseek.com").rstrip("/"),
+        "cloud_api_key": _CFG.get("ai_cloud_api_key") if isinstance(_CFG.get("ai_cloud_api_key"), str) else "",
     }
 
 
@@ -3501,23 +3503,67 @@ def _ai_models(cfg=None):
     return ids
 
 
+_ai_cloud_cache = {"ts": 0.0, "base": "", "ids": []}
+
+
+def _ai_cloud_models(cfg):
+    key = cfg.get("cloud_api_key") or ""
+    if not key:
+        return []
+    base = cfg.get("cloud_base_url") or "https://api.deepseek.com"
+    now = time.time()
+    if _ai_cloud_cache.get("base") == base and now - _ai_cloud_cache.get("ts", 0) < 300 and _ai_cloud_cache.get("ids"):
+        return list(_ai_cloud_cache["ids"])
+    _, data = _http_json(base + "/models", timeout=8, headers={"Authorization": "Bearer " + key})
+    ids = []
+    for m in (data.get("data") or []):
+        if isinstance(m, dict) and m.get("id"):
+            ids.append(str(m["id"]))
+    _ai_cloud_cache.update({"ts": now, "base": base, "ids": ids})
+    return list(ids)
+
+
+def _ai_resolve(cfg, model):
+    """根据模型名选择后端：cloud/<id> → 云端 OpenAI 兼容 API；其余 → 本机 llama-server。"""
+    m = str(model or "").strip()
+    if m.startswith("cloud/"):
+        key = cfg.get("cloud_api_key") or ""
+        if not key:
+            raise RuntimeError("未配置云端 AI API Key（config.json 的 ai_cloud_api_key）")
+        return cfg["cloud_base_url"], key, m[6:], "cloud"
+    return cfg["base_url"], cfg["api_key"], m, "local"
+
+
 def ai_status():
     cfg = _ai_cfg()
     reachable = False
-    models = []
+    local_models = []
     err = ""
     try:
-        models = _ai_models(cfg)
+        local_models = _ai_models(cfg)
         reachable = True
     except Exception as e:  # noqa: BLE001
         err = str(e)[:200]
+    cloud_configured = bool(cfg.get("cloud_api_key"))
+    cloud_models = []
+    cloud_err = ""
+    if cloud_configured:
+        try:
+            cloud_models = _ai_cloud_models(cfg)
+        except Exception as e:  # noqa: BLE001
+            cloud_err = str(e)[:200]
+    combined = local_models + ["cloud/" + m for m in cloud_models]
     return {
         "ok": True,
         "reachable": reachable,
         "error": err,
         "base_url": cfg["base_url"],
-        "model": cfg["model"] or (models[0] if models else ""),
-        "models": models,
+        "model": cfg["model"] or (combined[0] if combined else ""),
+        "models": combined,
+        "local_models": local_models,
+        "cloud_models": cloud_models,
+        "cloud": {"configured": cloud_configured, "reachable": (not cloud_err) and (bool(cloud_models) or cloud_configured),
+                  "error": cloud_err, "base_url": cfg["cloud_base_url"]},
         "service": _svc_state("ayane-llm"),
         "search_engine": "bing-rss",
         "search_enabled": True,
@@ -3577,16 +3623,15 @@ def _ai_extract_reasoning(msg):
     return str(reasoning or "").strip(), str(content or "").strip()
 
 
-def _ai_call_model(cfg, model, messages, think):
-    headers = {"Authorization": "Bearer " + cfg["api_key"]} if cfg["api_key"] else None
-    body = {
-        "model": model or cfg["model"] or "local",
-        "messages": messages,
-        "temperature": 0.6 if think else 0.7,
-        "max_tokens": 1200 if think else 600,
-        "stream": False,
-    }
-    _, data = _http_json(cfg["base_url"] + "/chat/completions", payload=body, timeout=cfg["timeout"], headers=headers)
+def _ai_call_model(cfg, base_url, api_key, model, messages, think, provider="local"):
+    headers = {"Authorization": "Bearer " + api_key} if api_key else None
+    body = {"model": model, "messages": messages, "stream": False}
+    if provider == "cloud":
+        body["max_tokens"] = 4096
+    else:
+        body["temperature"] = 0.6 if think else 0.7
+        body["max_tokens"] = 1200 if think else 600
+    _, data = _http_json(base_url + "/chat/completions", payload=body, timeout=cfg["timeout"], headers=headers)
     choices = data.get("choices") or []
     if not choices:
         raise RuntimeError("模型没有返回 choices")
@@ -3615,14 +3660,18 @@ def ai_chat(payload):
     think = bool(payload.get("think", True))
     search = bool(payload.get("search", True))
     model = str(payload.get("model") or cfg["model"] or "").strip()
-    try:
-        if not model:
+    if not model:
+        try:
             ids = _ai_models(cfg)
             model = ids[0] if ids else "local"
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": "无法连接本地 AI 服务（%s）：%s" % (cfg["base_url"], str(e)[:160])}
+    try:
+        base_url, api_key, real_model, provider = _ai_resolve(cfg, model)
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": "无法连接本地 AI 服务（%s）：%s" % (cfg["base_url"], str(e)[:160])}
+        return {"ok": False, "error": str(e)[:200]}
     sys_prompt = (
-        "你是「宿主机资源监控」运维面板内置的本地 AI 助手（llama.cpp + DeepSeek-R1-1.5B）。"
+        "你是「宿主机资源监控」运维面板内置的 AI 助手。"
         "请用中文简洁准确地回答用户问题，必要时分点说明；给出服务器命令时务必谨慎并说明风险。"
     )
     if search:
@@ -3653,7 +3702,7 @@ def ai_chat(payload):
                           "\n\n请基于以上搜索结果回答我上面的问题；如仍需更多信息可输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要输出 [[SEARCH]]）。"})
     for rnd in range(rounds + 1):
         try:
-            reasoning, content, usage = _ai_call_model(cfg, model, convo, think)
+            reasoning, content, usage = _ai_call_model(cfg, base_url, api_key, real_model, convo, think, provider)
         except Exception as e:  # noqa: BLE001
             detail = str(e)[:200]
             if "timed out" in detail.lower() or "timeout" in detail.lower():
@@ -3722,15 +3771,20 @@ def ai_chat_stream(payload):
     think = bool(payload.get("think", True))
     search = bool(payload.get("search", True))
     model = str(payload.get("model") or cfg["model"] or "").strip()
-    try:
-        if not model:
+    if not model:
+        try:
             ids = _ai_models(cfg)
             model = ids[0] if ids else "local"
+        except Exception as e:  # noqa: BLE001
+            yield {"type": "error", "error": "无法连接本地 AI 服务（%s）：%s" % (cfg["base_url"], str(e)[:160])}
+            return
+    try:
+        base_url, api_key, real_model, provider = _ai_resolve(cfg, model)
     except Exception as e:  # noqa: BLE001
-        yield {"type": "error", "error": "无法连接本地 AI 服务（%s）：%s" % (cfg["base_url"], str(e)[:160])}
+        yield {"type": "error", "error": str(e)[:200]}
         return
     sys_prompt = (
-        "你是「宿主机资源监控」运维面板内置的本地 AI 助手（llama.cpp + 本地大模型）。"
+        "你是「宿主机资源监控」运维面板内置的 AI 助手。"
         "请用中文简洁准确地回答用户问题，必要时分点说明；给出服务器命令时务必谨慎并说明风险。"
     )
     if search:
@@ -3762,14 +3816,17 @@ def ai_chat_stream(payload):
             convo.append({"role": "user", "content": "系统已自动执行联网搜索，结果如下：\n\n" + "\n".join(slines) +
                           "\n\n请基于以上搜索结果回答我上面的问题；如仍需更多信息可输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要输出 [[SEARCH]]）。"})
     headers = {"Content-Type": "application/json"}
-    if cfg["api_key"]:
-        headers["Authorization"] = "Bearer " + cfg["api_key"]
+    if api_key:
+        headers["Authorization"] = "Bearer " + api_key
     for rnd in range(rounds + 1):
         round_reasoning = ""
         round_content = ""
-        body = {"model": model or cfg["model"] or "local", "messages": convo,
-                "temperature": 0.6 if think else 0.7, "max_tokens": 1200 if think else 600, "stream": True}
-        req = urllib.request.Request(cfg["base_url"] + "/chat/completions", data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
+        if provider == "cloud":
+            body = {"model": real_model, "messages": convo, "stream": True, "max_tokens": 4096}
+        else:
+            body = {"model": real_model, "messages": convo,
+                    "temperature": 0.6 if think else 0.7, "max_tokens": 1200 if think else 600, "stream": True}
+        req = urllib.request.Request(base_url + "/chat/completions", data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=cfg["timeout"]) as resp:
                 for raw_line in resp:

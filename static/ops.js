@@ -1615,12 +1615,13 @@
     const sel = $("aiModel");
     const cur = sel.value || "";
     const models = j.models || [];
-    sel.innerHTML = models.map((m) => '<option value="' + esc(m) + '">' + esc(String(m).split("/").pop()) + "</option>").join("") || '<option value="">（未发现模型）</option>';
+    sel.innerHTML = models.map((m) => '<option value="' + esc(m) + '">' + esc((String(m).indexOf("cloud/") === 0 ? "☁ " : "") + String(m).split("/").pop()) + "</option>").join("") || '<option value="">（未发现模型）</option>';
     const want = cur || j.model || (models[0] || "");
     if (want && Array.from(sel.options).some((o) => o.value === want)) sel.value = want;
+    const cloudReady = !!(j.cloud && j.cloud.configured && j.cloud.reachable);
     $("aiSub").innerHTML = j.reachable
-      ? '<span class="badge ok"><i></i>' + esc(T("本地 AI 在线")) + '</span> <span class="badge">' + esc(String(j.model || "").split("/").pop() || "model") + "</span>"
-      : '<span class="badge bad"><i></i>' + esc(T("本地 AI 不可用")) + "</span>";
+      ? '<span class="badge ok"><i></i>' + esc(T("AI 在线")) + '</span> <span class="badge">' + esc(String(j.model || "").split("/").pop() || "model") + "</span>" + (cloudReady ? ' <span class="badge ok no-i18n"><i></i>☁ DeepSeek V4.1</span>' : "")
+      : '<span class="badge bad"><i></i>' + esc(T("AI 不可用")) + "</span>";
     $("aiHint").textContent = j.reachable
       ? T("本地模型运行在服务器本机（llama.cpp + DeepSeek-R1-1.5B，OpenAI 兼容 API），支持深度思考（展示推理过程）与联网搜索（Bing RSS 实时检索）。")
       : T("无法连接本地 AI 服务（{url}）{err}：请确认 ayane-llm 服务已启动。", { url: j.base_url || "", err: j.error ? "：" + j.error : "" });

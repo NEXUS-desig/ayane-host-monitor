@@ -600,6 +600,8 @@ window.AYANE_I18N = {
     "发送": ["Send", "送信"],
     "输入问题…（Ctrl+Enter 发送）": ["Type a question… (Ctrl+Enter to send)", "質問を入力…（Ctrl+Enter で送信）"],
     "本地 AI 在线": ["Local AI online", "ローカル AI オンライン"],
+    "AI 在线": ["AI online", "AI オンライン"],
+    "AI 不可用": ["AI unavailable", "AI 利用不可"],
     "本地 AI 不可用": ["Local AI offline", "ローカル AI 利用不可"],
     "读取 AI 状态失败": ["Failed to read AI status", "AI 状態の取得に失敗"],
     "AI 调用失败": ["AI request failed", "AI 呼び出しに失敗"],
