@@ -5,6 +5,7 @@ import hashlib
 import html as html_lib
 import ipaddress
 import json
+import math
 import os
 import pwd
 import re
@@ -18,6 +19,7 @@ import time
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from urllib.parse import quote, unquote, urlsplit
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -3823,6 +3825,18 @@ def ai_chat(payload):
                     slines.append("%d. %s\n   %s\n   %s" % (i, it["title"], it["url"], it["snippet"]))
                 convo.append({"role": "user", "content": "系统已自动执行联网搜索，结果如下：\n\n" + "\n".join(slines) +
                               "\n\n请基于以上搜索结果回答我上面的问题；如仍需更多信息可输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要输出 [[SEARCH]]）。"})
+    rag_sources = []
+    if bool(payload.get("rag", False)):
+        try:
+            rag_sources = rag_search(messages[-1]["content"], 4)
+        except Exception:  # noqa: BLE001
+            rag_sources = []
+        if rag_sources:
+            rlines = ["【知识库参考资料（来自本机文档，可引用）】"]
+            for i, r in enumerate(rag_sources, 1):
+                rlines.append("[%d] %s（%s）：%s" % (i, r.get("title") or "", r.get("src") or "", (r.get("text") or "")[:450].replace("\n", " ")))
+            sys_prompt += "\n\n" + "\n".join(rlines) + "\n请优先依据以上参考资料回答用户问题；若资料不足可结合已有知识说明。"
+            convo[0]["content"] = sys_prompt
     for rnd in range(rounds + 1):
         try:
             reasoning, content, usage = _ai_call_model(cfg, base_url, api_key, real_model, convo, think, provider)
@@ -3864,6 +3878,7 @@ def ai_chat(payload):
         "reply": final_reply,
         "reasoning": "\n\n".join(p for p in reasoning_parts if p),
         "searches": [{"query": s.get("query", ""), "ok": s.get("ok", False), "results": (s.get("results") or [])[:6]} for s in searches],
+        "rag_sources": rag_sources,
         "model": model,
         "elapsed_ms": int((time.time() - t0) * 1000),
         "usage": usage_total,
@@ -3954,6 +3969,19 @@ def ai_chat_stream(payload):
                     slines.append("%d. %s\n   %s\n   %s" % (i, it["title"], it["url"], it["snippet"]))
                 convo.append({"role": "user", "content": "系统已自动执行联网搜索，结果如下：\n\n" + "\n".join(slines) +
                               "\n\n请基于以上搜索结果回答我上面的问题；如仍需更多信息可输出 [[SEARCH: 关键词]]，否则直接给出最终回答（不要输出 [[SEARCH]]）。"})
+    rag_sources = []
+    if bool(payload.get("rag", False)):
+        try:
+            rag_sources = rag_search(messages[-1]["content"], 4)
+        except Exception:  # noqa: BLE001
+            rag_sources = []
+        if rag_sources:
+            yield {"type": "rag", "sources": rag_sources}
+            rlines = ["【知识库参考资料（来自本机文档，可引用）】"]
+            for i, r in enumerate(rag_sources, 1):
+                rlines.append("[%d] %s（%s）：%s" % (i, r.get("title") or "", r.get("src") or "", (r.get("text") or "")[:450].replace("\n", " ")))
+            sys_prompt += "\n\n" + "\n".join(rlines) + "\n请优先依据以上参考资料回答用户问题；若资料不足可结合已有知识说明。"
+            convo[0]["content"] = sys_prompt
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
@@ -4035,13 +4063,219 @@ def ai_chat_stream(payload):
         "reply": final_reply,
         "reasoning": "\n\n".join(p for p in reasoning_parts if p),
         "searches": [{"query": s.get("query", ""), "ok": s.get("ok", False), "results": (s.get("results") or [])[:6]} for s in searches],
+        "rag_sources": rag_sources,
         "model": model,
         "elapsed_ms": int((time.time() - t0) * 1000),
         "usage": usage_total,
     }
 
 
+# ---------------------------------------------------------------- 本地知识库 RAG（运维日志 / 文档检索）
+
+RAG_INDEX_PATH = os.path.join(STATE_DIR, "rag_index.json")
+RAG_DEFAULT_DIRS = ["/sas-ubuntu2/运维日志", "/sas-ubuntu2/网站"]
+RAG_EXTS = (".md", ".markdown", ".txt", ".rst")
+RAG_MAX_FILE_BYTES = 2 * 1024 * 1024
+RAG_CHUNK_SIZE = 520
+RAG_CHUNK_OVERLAP = 80
+_rag_mem = {"mtime": 0.0, "chunks": None}
+
+
+def _rag_dirs():
+    dirs = _CFG.get("rag_dirs")
+    if isinstance(dirs, list) and dirs:
+        return [str(x) for x in dirs if isinstance(x, str) and x.strip()]
+    return list(RAG_DEFAULT_DIRS)
+
+
+def _rag_collect_files():
+    out = []
+    skip_names = ("README.md.bak", "node_modules", "__pycache__", ".git", ".venv", "venv")
+    for item in _rag_dirs():
+        if os.path.isfile(item):
+            out.append(item)
+            continue
+        if not os.path.isdir(item):
+            continue
+        for root, dirs, files in os.walk(item):
+            dirs[:] = [d for d in dirs if d not in skip_names]
+            for fn in files:
+                low = fn.lower()
+                if not low.endswith(RAG_EXTS) or ".bak" in low or ".corrupt" in low:
+                    continue
+                fp = os.path.join(root, fn)
+                try:
+                    if os.path.getsize(fp) > RAG_MAX_FILE_BYTES:
+                        continue
+                except OSError:
+                    continue
+                out.append(fp)
+    return sorted(set(out))
+
+
+def _rag_split_chunks(text, src, title_default):
+    chunks = []
+    title = title_default
+    buf = []
+    size = 0
+
+    def flush():
+        nonlocal buf, size
+        if not buf:
+            return
+        body = re.sub(r"\n{3,}", "\n\n", "\n".join(buf)).strip()
+        if len(body) >= 30:
+            chunks.append({"src": src, "title": title, "text": body[:RAG_CHUNK_SIZE]})
+        # 保留尾部重叠
+        tail = body[-RAG_CHUNK_OVERLAP:] if len(body) > RAG_CHUNK_OVERLAP else ""
+        buf = [tail] if tail else []
+        size = len(tail)
+
+    for raw in (text or "").splitlines():
+        line = raw.rstrip()
+        m = re.match(r"^#{1,4}\s+(.+)$", line.strip())
+        if m:
+            flush()
+            title = m.group(1).strip()[:60]
+            continue
+        if not line.strip():
+            if buf and size > 0:
+                buf.append("")
+            continue
+        # 轻量去 markdown 标记
+        clean = re.sub(r"`{1,3}", "", line)
+        clean = re.sub(r"\*{1,3}([^*]+)\*{1,3}", r"\1", clean)
+        clean = re.sub(r"^\s*[-*+]\s+", "· ", clean)
+        buf.append(clean)
+        size += len(clean) + 1
+        if size >= RAG_CHUNK_SIZE:
+            flush()
+    flush()
+    return chunks
+
+
+def _rag_tokens(text):
+    t = (text or "").lower()
+    toks = []
+    # 英文/数字词
+    for w in re.findall(r"[a-z0-9_./-]{2,}", t):
+        toks.append(w)
+    # 中文连续段 → 单字 + 二元组
+    for seg in re.findall(r"[\u4e00-\u9fff]+", t):
+        for ch in seg:
+            toks.append(ch)
+        for i in range(len(seg) - 1):
+            toks.append(seg[i:i + 2])
+    return toks
+
+
+def _rag_load_mem():
+    try:
+        st = os.stat(RAG_INDEX_PATH)
+    except OSError:
+        return None
+    if _rag_mem["chunks"] is not None and _rag_mem["mtime"] == st.st_mtime:
+        return _rag_mem
+    data = _read_json(RAG_INDEX_PATH, None)
+    if not isinstance(data, dict) or not isinstance(data.get("chunks"), list):
+        return None
+    docs = []
+    df = Counter()
+    for i, ch in enumerate(data["chunks"]):
+        toks = _rag_tokens((ch.get("title") or "") + " " + (ch.get("text") or ""))
+        tf = Counter(toks)
+        for k in tf:
+            df[k] += 1
+        docs.append({"i": i, "chunk": ch, "tf": tf, "len": max(1, sum(tf.values()))})
+    _rag_mem.update({"mtime": st.st_mtime, "chunks": docs, "df": df, "meta": data, "n": len(docs)})
+    return _rag_mem
+
+
+def rag_build():
+    t0 = time.time()
+    files = _rag_collect_files()
+    all_chunks = []
+    per_file = []
+    for fp in files:
+        try:
+            with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read(RAG_MAX_FILE_BYTES)
+        except OSError:
+            continue
+        if not text.strip():
+            continue
+        title_default = os.path.splitext(os.path.basename(fp))[0]
+        chs = _rag_split_chunks(text, fp, title_default)
+        all_chunks.extend(chs)
+        per_file.append({"src": fp, "chunks": len(chs)})
+    data = {"built_at": time.strftime("%Y-%m-%d %H:%M:%S"), "files": len(per_file), "chunks": all_chunks,
+            "sources": per_file[:200], "dirs": _rag_dirs()}
+    _ensure_state_dir()
+    tmp = RAG_INDEX_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, RAG_INDEX_PATH)
+    _rag_mem.update({"mtime": 0.0, "chunks": None})
+    _rag_load_mem()
+    return {"ok": True, "files": len(per_file), "chunks": len(all_chunks), "elapsed_ms": int((time.time() - t0) * 1000),
+            "built_at": data["built_at"], "dirs": data["dirs"], "message": "知识库索引已重建：%d 个文件，%d 个片段，用时 %d ms" % (len(per_file), len(all_chunks), int((time.time() - t0) * 1000))}
+
+
+def rag_status():
+    mem = _rag_load_mem()
+    if mem is None:
+        return {"ok": True, "indexed": False, "files": 0, "chunks": 0, "built_at": "", "dirs": _rag_dirs()}
+    meta = mem.get("meta") or {}
+    return {"ok": True, "indexed": True, "files": meta.get("files", 0), "chunks": mem.get("n", 0),
+            "built_at": meta.get("built_at", ""), "dirs": meta.get("dirs") or _rag_dirs()}
+
+
+def rag_search(query, top_k=4):
+    q = str(query or "").strip()
+    if not q:
+        return []
+    mem = _rag_load_mem()
+    if mem is None:
+        return []
+    try:
+        top_k = max(1, min(8, int(top_k)))
+    except (TypeError, ValueError):
+        top_k = 4
+    qt = Counter(_rag_tokens(q))
+    if not qt:
+        return []
+    n = max(1, mem["n"])
+    df = mem["df"]
+    idf = {t: math.log(1.0 + (n - df.get(t, 0) + 0.5) / (df.get(t, 0) + 0.5)) for t in qt}
+    scored = []
+    for d in mem["chunks"]:
+        tf = d["tf"]
+        score = 0.0
+        for t, qc in qt.items():
+            c = tf.get(t, 0)
+            if c:
+                score += idf[t] * (c * 2.2) / (c + 1.2 + 0.6 * d["len"] / 60.0) * (1.0 + min(qc, 3) * 0.5)
+        if score > 0:
+            scored.append((score, d))
+    scored.sort(key=lambda x: -x[0])
+    out = []
+    seen = set()
+    for sc, d in scored:
+        ch = d["chunk"]
+        key = ch.get("src")
+        if key in seen and len(out) < top_k:
+            continue
+        seen.add(key)
+        out.append({"src": ch.get("src") or "", "title": ch.get("title") or "", "score": round(sc, 2),
+                    "text": (ch.get("text") or "")[:420]})
+        if len(out) >= top_k:
+            break
+    return out
+
+
 def handle_get(path, query):
+    if path == "/api/ai/rag/status":
+        return rag_status()
     if path == "/api/ai/settings":
         return ai_settings_get()
     if path == "/api/ai/status":
@@ -4110,6 +4344,10 @@ def handle_get(path, query):
 
 
 def handle_post(path, payload):
+    if path == "/api/ai/rag/rebuild":
+        return rag_build()
+    if path == "/api/ai/rag/search":
+        return {"ok": True, "items": rag_search(payload.get("q"), payload.get("top_k", 4))}
     if path == "/api/ai/settings":
         return ai_settings_save(payload)
     if path == "/api/files/index/warm":

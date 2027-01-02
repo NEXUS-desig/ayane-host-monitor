@@ -839,6 +839,7 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
         <div class="fm-bar" style="margin-top:8px;margin-bottom:0">
           <button class="ctrl primary" id="aiSetSave" type="button">保存设置</button>
           <button class="ctrl" id="aiSetReload" type="button">重新加载</button>
+          <button class="ctrl" id="aiRagRebuild" type="button">重建知识库</button>
           <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px"><input type="checkbox" id="aiSetClearKey"> 清除已保存的云端 Key</label>
           <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px"><input type="checkbox" id="aiSetClearLocalKey"> 清除已保存的本地 Key</label>
           <span class="panel-hint" id="aiSetHint" style="margin:0"></span>
@@ -852,8 +853,10 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
           <label>模型 <select class="ctrl" id="aiModel"></select></label>
           <label><input type="checkbox" id="aiThink" checked> 深度思考</label>
           <label><input type="checkbox" id="aiSearch" checked> 联网搜索</label>
+          <label><input type="checkbox" id="aiRag" checked> 知识库</label>
           <button class="ctrl" id="aiClear" type="button">清空对话</button>
           <button class="ctrl" id="aiRefresh" type="button">刷新状态</button>
+          <span class="panel-hint" id="aiRagInfo" style="margin:0"></span>
         </div>
         <div class="panel-hint" id="aiHint">云端模型（☁）走 DeepSeek 官方 API，实测 deepseek-flash ≈130 tok/s、deepseek-v4-pro ≈78 tok/s（每秒远超 60 token）；本地模型受 CPU 限制（1.5B ≈19 tok/s，9B ≈2.5 tok/s）。可在上方「AI 设置」里随时修改 API 地址 / Key / 默认模型 / 系统提示词。</div>
         <div class="ai-log" id="aiLog" style="margin-top:10px"></div>
@@ -952,7 +955,7 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
 <script src="/static/xterm.js"></script>
 <script src="/static/addon-fit.js"></script>
-<script src="/static/ayane-i18n-data.js?v=20270102b"></script>
+<script src="/static/ayane-i18n-data.js?v=20270102c"></script>
 <script src="/static/ayane-i18n.js?v=20261231a"></script>
 <script>
 (function(){
@@ -1413,6 +1416,6 @@ window.addEventListener("resize",()=>{ if(termOverlay.classList.contains("open")
 window.addEventListener("ayane:lang",()=>{ try{ if(typeof fetchData==="function" && !paused) fetchData(); }catch(e){} });
 })();
 </script>
-<script src="/static/ops.js?v=20270102b"></script>
+<script src="/static/ops.js?v=20270102c"></script>
 </body>
 </html>

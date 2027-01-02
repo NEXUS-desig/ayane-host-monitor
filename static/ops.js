@@ -1608,7 +1608,22 @@
   let aiBusy = false;
   try { aiHistory = JSON.parse(localStorage.getItem(AI_KEY) || "[]"); if (!Array.isArray(aiHistory)) aiHistory = []; } catch (e) { aiHistory = []; }
   function aiSave() { try { localStorage.setItem(AI_KEY, JSON.stringify(aiHistory.slice(-30))); } catch (e) {} }
-  loaders.ai = () => { aiLoad(); aiRender(); aiLoadSettings(); };
+  loaders.ai = () => { aiLoad(); aiRender(); aiLoadSettings(); aiRagStatus(); };
+  async function aiRagStatus() {
+    const j = await api("/api/ai/rag/status");
+    const el = $("aiRagInfo");
+    if (!el) return;
+    if (j && j.ok && j.indexed) el.textContent = T("知识库：{files} 个文件 / {chunks} 个片段（{ts}）", { files: j.files || 0, chunks: j.chunks || 0, ts: j.built_at || "" });
+    else el.textContent = T("知识库：未建立（点击下方「AI 设置」里的「重建知识库」）");
+  }
+  bind("aiRagRebuild", "click", async () => {
+    const btn = $("aiRagRebuild");
+    busy(btn, true, T("建立索引中…"));
+    const r = await post("/api/ai/rag/rebuild", {});
+    busy(btn, false);
+    toast(r.message || r.error || T(r.ok ? "知识库索引已重建" : "重建知识库失败"), r.ok);
+    aiRagStatus();
+  });
   async function aiLoadSettings() {
     const j = await api("/api/ai/settings");
     if (!j.ok) { toast(j.error || T("读取 AI 设置失败"), false); return; }
@@ -1689,6 +1704,10 @@
         }).join("");
         inner += '<details class="ai-src-wrap" open><summary>' + esc(T("联网搜索（{n} 次）", { n: m.searches.length })) + "</summary>" + blocks + "</details>";
       }
+      if (m.rags && m.rags.length) {
+        const ritems = m.rags.map((r, i) => "<div style='margin:4px 0'><b>[" + (i + 1) + "] " + esc(r.title || "") + "</b> <span class='no-i18n' style='opacity:.65'>" + esc(r.src || "") + "</span><div style='opacity:.85'>" + esc((r.text || "").slice(0, 220)) + "…</div></div>").join("");
+        inner += '<details class="ai-src-wrap" open><summary>' + esc(T("知识库引用（{n} 条）", { n: m.rags.length })) + "</summary>" + ritems + "</details>";
+      }
       if (m.content) inner += '<div>' + esc(m.content || "") + "</div>";
       if (m.error) inner += '<div style="margin-top:8px"><button class="ctrl" type="button" data-ai-retry="1">↻ ' + esc(T("重试")) + "</button></div>";
       return '<div class="ai-msg assistant' + (m.error ? " err" : "") + '">' + inner + "</div>";
@@ -1715,6 +1734,7 @@
       model: ($("aiModel") && $("aiModel").value) || "",
       think: !!($("aiThink") && $("aiThink").checked),
       search: !!($("aiSearch") && $("aiSearch").checked),
+      rag: !!($("aiRag") && $("aiRag").checked),
     };
     if (!payload.messages.length) return;
     aiBusy = true;
@@ -1766,6 +1786,7 @@
           else if (ev.type === "content") { live.content += ev.delta || ""; scheduleRender(); }
           else if (ev.type === "status") { live.status = ev.message || ""; scheduleRender(); }
           else if (ev.type === "search") { live.searches.push({ query: ev.query || "", results: ev.results || [] }); scheduleRender(); }
+          else if (ev.type === "rag") { live.rags = ev.sources || []; scheduleRender(); }
           else if (ev.type === "new_round") { live.content = ""; scheduleRender(); }
           else if (ev.type === "error") { live.error = true; live.content = (live.content ? live.content + "\n\n" : "") + (ev.error || T("AI 调用失败")); }
           else if (ev.type === "done") { doneEv = ev; }
@@ -1775,6 +1796,7 @@
         live.content = doneEv.reply || live.content || "";
         live.reasoning = doneEv.reasoning || live.reasoning || "";
         if (doneEv.searches && doneEv.searches.length) live.searches = doneEv.searches;
+        if (doneEv.rag_sources) live.rags = doneEv.rag_sources;
         finished = true;
       } else if (!live.content && !live.reasoning) {
         live.error = true;
