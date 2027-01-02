@@ -589,6 +589,8 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
           <div class="fm-bar">
             <input class="fm-input sm" id="fmSearchQ" placeholder="在当前目录递归搜索文件名（回车）" spellcheck="false" autocomplete="off">
             <button class="ctrl" id="fmSearchGo" type="button">搜索</button>
+            <button class="ctrl" id="fmIdxRefresh" type="button">重建索引</button>
+            <span class="panel-hint" id="fmIdxInfo" style="margin:0;white-space:nowrap"></span>
             <input class="fm-input" id="fmFetchUrl" placeholder="粘贴链接：http/https/ftp、magnet 磁力、.torrent 种子、thunder:// 迅雷、ed2k:// 电驴（GitHub 自动走加速镜像）" spellcheck="false" autocomplete="off">
             <button class="ctrl primary" id="fmFetchBtn" type="button">下载到当前目录</button>
             <button class="ctrl" id="fmTaskBtn" type="button">下载任务</button>

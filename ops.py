@@ -426,57 +426,218 @@ MAX_SEARCH_SCAN = 60000
 SKIP_SEARCH_ROOTS = {"/proc", "/sys", "/dev", "/run", "/snap", "/var/lib/docker"}
 
 
-def files_search(path, q):
+FM_INDEX_TTL = 300
+FM_INDEX_MAX_ROOTS = 6
+FM_INDEX_MAX_ENTRIES = 250000
+_fm_idx_lock = threading.RLock()
+_fm_idx = {}
+_fm_idx_order = []
+
+
+def _fm_index_trim_locked(keep_root):
+    global _fm_idx_order
+    _fm_idx_order = [r for r in _fm_idx_order if r in _fm_idx and r != keep_root] + [keep_root]
+    while len(_fm_idx_order) > FM_INDEX_MAX_ROOTS:
+        old = _fm_idx_order.pop(0)
+        _fm_idx.pop(old, None)
+
+
+def _fm_index_build(root):
+    """用 os.scandir 快速抓取目录树（只记录名称/类型/路径，不逐个 stat）。"""
+    t0 = time.time()
+    entries = []
+    truncated = False
+    stack = [root]
+    while stack and not truncated:
+        cur = stack.pop()
+        rel_base = "" if cur == root else os.path.relpath(cur, root)
+        try:
+            with os.scandir(cur) as it:
+                for de in it:
+                    name = de.name
+                    if _is_upload_part(name):
+                        continue
+                    try:
+                        if de.is_symlink():
+                            typ = "link"
+                        elif de.is_dir(follow_symlinks=False):
+                            typ = "dir"
+                        else:
+                            typ = "file"
+                    except OSError:
+                        typ = "file"
+                    full = de.path
+                    rel = (rel_base + os.sep + name) if rel_base else name
+                    entries.append((name, name.lower(), full, rel, typ))
+                    if len(entries) >= FM_INDEX_MAX_ENTRIES:
+                        truncated = True
+                        break
+                    if typ == "dir" and not (root == "/" and full in SKIP_SEARCH_ROOTS):
+                        stack.append(full)
+        except OSError:
+            continue
+    return {"root": root, "entries": entries, "built_at": time.time(),
+            "build_ms": int((time.time() - t0) * 1000), "truncated": truncated, "refreshing": False}
+
+
+def _fm_index_put(root, data):
+    with _fm_idx_lock:
+        _fm_idx[root] = data
+        _fm_index_trim_locked(root)
+
+
+def _fm_index_refresh_async(root):
+    with _fm_idx_lock:
+        cur = _fm_idx.get(root)
+        if cur is None or cur.get("refreshing"):
+            return
+        cur["refreshing"] = True
+
+    def _work():
+        data = None
+        try:
+            data = _fm_index_build(root)
+        except Exception:  # noqa: BLE001
+            data = None
+        with _fm_idx_lock:
+            if data is not None:
+                _fm_idx[root] = data
+                _fm_index_trim_locked(root)
+            elif root in _fm_idx:
+                _fm_idx[root]["refreshing"] = False
+
+    threading.Thread(target=_work, daemon=True).start()
+
+
+def _fm_index_find(root):
+    """返回 (index_data, mode, base_root)；精确缓存命中 / 祖先索引派生 / 新建索引。"""
+    now = time.time()
+    with _fm_idx_lock:
+        cur = _fm_idx.get(root)
+        if cur is not None:
+            _fm_index_trim_locked(root)
+            if now - cur.get("built_at", 0) <= FM_INDEX_TTL:
+                return cur, "fresh", root
+            _fm_index_refresh_async(root)
+            return cur, "stale", root
+        # 最近的祖先索引（仅当未截断且包含完整子树时可用）
+        best = None
+        for k, c in _fm_idx.items():
+            if k == "/" or root.startswith(k.rstrip("/") + "/"):
+                if c.get("truncated"):
+                    continue
+                if best is None or len(k) > len(best[0]):
+                    best = (k, c)
+        if best is not None:
+            base, c = best
+            if now - c.get("built_at", 0) > FM_INDEX_TTL:
+                _fm_index_refresh_async(base)
+            return c, "derived", base
+    data = _fm_index_build(root)
+    _fm_index_put(root, data)
+    return data, "built", root
+
+
+def _fm_index_warm(root):
+    with _fm_idx_lock:
+        cur = _fm_idx.get(root)
+        if cur is not None and (time.time() - cur.get("built_at", 0) <= FM_INDEX_TTL or cur.get("refreshing")):
+            return {"ok": True, "started": False, "indexed": True, "entries": len(cur.get("entries", [])),
+                    "build_ms": cur.get("build_ms", 0), "truncated": bool(cur.get("truncated")), "refreshing": bool(cur.get("refreshing"))}
+
+    def _work():
+        data = None
+        try:
+            data = _fm_index_build(root)
+        except Exception:  # noqa: BLE001
+            data = None
+        if data is not None:
+            _fm_index_put(root, data)
+
+    threading.Thread(target=_work, daemon=True).start()
+    return {"ok": True, "started": True, "indexed": False, "refreshing": True}
+
+
+def _fm_index_invalidate(path):
+    p = _norm(path) or "/"
+    with _fm_idx_lock:
+        for k in list(_fm_idx.keys()):
+            if p == k or p.startswith(k.rstrip("/") + "/") or k.startswith(p.rstrip("/") + "/"):
+                _fm_idx.pop(k, None)
+
+
+def fm_index_status(path):
+    p = _norm(path) or "/"
+    with _fm_idx_lock:
+        cur = _fm_idx.get(p)
+    if cur is None:
+        return {"ok": True, "path": p, "indexed": False, "entries": 0, "build_ms": 0, "truncated": False, "refreshing": False, "age_s": None}
+    return {"ok": True, "path": p, "indexed": True, "entries": len(cur.get("entries", [])), "build_ms": cur.get("build_ms", 0),
+            "truncated": bool(cur.get("truncated")), "refreshing": bool(cur.get("refreshing")),
+            "age_s": int(max(0, time.time() - cur.get("built_at", 0)))}
+
+
+def fm_index_refresh(path):
+    p = _norm(path) or "/"
+    if not os.path.isdir(p):
+        return {"ok": False, "error": "目录不存在：%s" % p}
+    _fm_index_invalidate(p)
+    data = _fm_index_build(p)
+    _fm_index_put(p, data)
+    return {"ok": True, "path": p, "entries": len(data["entries"]), "build_ms": data["build_ms"],
+            "truncated": bool(data["truncated"]), "message": "索引已刷新：%d 项，用时 %d ms" % (len(data["entries"]), data["build_ms"])}
+
+
+def files_search(path, q, refresh=False):
     p = _norm(path) or "/"
     q = str(q or "").strip()
     if not q:
         return {"ok": False, "error": "请输入搜索关键字"}
     if not os.path.isdir(p):
         return {"ok": False, "error": "目录不存在：%s" % p}
+    t0 = time.time()
     ql = q.lower()
+    if str(refresh).lower() in ("1", "true", "yes"):
+        _fm_index_invalidate(p)
+    idx, mode, base = _fm_index_find(p)
+    entries = idx.get("entries", [])
+    derived = (mode == "derived")
+    prefix = p.rstrip("/") + "/" if p != "/" else "/"
     results = []
+    truncated = bool(idx.get("truncated")) if not derived else False
     scanned = 0
-    truncated = False
-    for root, dirs, files in os.walk(p):
-        if p == "/":
-            dirs[:] = [d for d in dirs if os.path.join(root, d) not in SKIP_SEARCH_ROOTS]
-        for name in list(dirs) + list(files):
-            if _is_upload_part(name):
+    for name, low, full, rel, typ in entries:
+        if derived:
+            if not (full == p or full.startswith(prefix)):
                 continue
-            scanned += 1
-            if scanned > MAX_SEARCH_SCAN:
-                truncated = True
-                break
-            if ql not in name.lower():
-                continue
-            full = os.path.join(root, name)
-            try:
-                st = os.lstat(full)
-            except OSError:
-                continue
-            if os.path.islink(full):
-                typ = "link"
-            elif os.path.isdir(full):
-                typ = "dir"
-            else:
-                typ = "file"
-            results.append({
-                "name": name,
-                "path": full,
-                "rel": os.path.relpath(full, p),
-                "type": typ,
-                "size": st.st_size,
-                "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
-                "mode": oct(st.st_mode & 0o7777)[2:].zfill(4),
-                "owner": _owner(st.st_uid),
-            })
-            if len(results) >= MAX_SEARCH_RESULTS:
-                truncated = True
-                break
-        if truncated:
+            out_rel = os.path.relpath(full, p)
+        else:
+            out_rel = rel
+        scanned += 1
+        if ql not in low:
+            continue
+        try:
+            st = os.lstat(full)
+        except OSError:
+            continue
+        results.append({
+            "name": name,
+            "path": full,
+            "rel": out_rel,
+            "type": typ,
+            "size": st.st_size,
+            "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
+            "mode": oct(st.st_mode & 0o7777)[2:].zfill(4),
+            "owner": _owner(st.st_uid),
+        })
+        if len(results) >= MAX_SEARCH_RESULTS:
+            truncated = True
             break
     return {"ok": True, "path": p, "q": q, "results": results, "count": len(results),
-            "scanned": scanned, "truncated": truncated}
+            "scanned": scanned, "truncated": truncated,
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "index": {"mode": mode, "base": base, "entries": len(entries), "age_s": int(max(0, time.time() - idx.get("built_at", 0))),
+                      "build_ms": idx.get("build_ms", 0), "refreshing": bool(idx.get("refreshing"))}}
 
 
 def files_read(path):
@@ -3563,7 +3724,9 @@ def handle_get(path, query):
     if path == "/api/files/read":
         return files_read(_q(query, "path", ""))
     if path == "/api/files/search":
-        return files_search(_q(query, "path", "/"), _q(query, "q", ""))
+        return files_search(_q(query, "path", "/"), _q(query, "q", ""), _q(query, "refresh", ""))
+    if path == "/api/files/index/status":
+        return fm_index_status(_q(query, "path", "/"))
     if path == "/api/files/fetch/progress":
         return files_fetch_progress()
     if path == "/api/files/fetch/tasks":
@@ -3602,6 +3765,16 @@ def handle_get(path, query):
 
 
 def handle_post(path, payload):
+    if path == "/api/files/index/warm":
+        return _fm_index_warm(_norm(payload.get("path")) or "/")
+    if path == "/api/files/index/refresh":
+        return fm_index_refresh(payload.get("path"))
+    if path in ("/api/files/save", "/api/files/mkdir", "/api/files/newfile", "/api/files/delete",
+                "/api/files/rename", "/api/files/upload", "/api/files/upload/init", "/api/files/fetch"):
+        for key in ("path", "dir", "new_path"):
+            v = payload.get(key)
+            if isinstance(v, str) and v:
+                _fm_index_invalidate(v)
     if path == "/api/ai/chat":
         return ai_chat(payload)
     if path == "/api/guard/scan":

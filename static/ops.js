@@ -62,6 +62,40 @@
   /* ---------------- 文件管理 ---------------- */
   let fmCurrent = "/";
   let fmSearchMode = false;
+  let fmIdxPath = "";
+  let fmIdxWarmTimer = null;
+  function fmIdxRender(j, elapsedMs) {
+    const el = $("fmIdxInfo");
+    if (!el) return;
+    let text = "";
+    if (j && j.refreshing && !j.indexed) text = T("索引：构建中…");
+    else if (j && j.indexed) {
+      text = T("索引：{n} 项 · {age}s 前构建（{build} ms）", { n: j.entries || 0, age: j.age_s == null ? 0 : j.age_s, build: j.build_ms || 0 });
+      if (j.truncated) text = T("索引：{n} 项（已截断） · {age}s 前构建（{build} ms）", { n: j.entries || 0, age: j.age_s == null ? 0 : j.age_s, build: j.build_ms || 0 });
+      if (j.refreshing) text += " · " + T("后台刷新中…");
+    } else text = T("索引：未建立");
+    if (elapsedMs != null) text += " · " + T("搜索 {ms} ms", { ms: elapsedMs });
+    el.textContent = text;
+  }
+  async function fmIdxStatus(path) {
+    const j = await api("/api/files/index/status?path=" + encodeURIComponent(path || "/"));
+    if (j && j.ok && fmIdxPath === path) fmIdxRender(j);
+    return j;
+  }
+  function fmWarm(path) {
+    fmIdxPath = path || "/";
+    fmIdxRender({ indexed: false, refreshing: false });
+    post("/api/files/index/warm", { path: fmIdxPath }).then((r) => {
+      if (!r || !r.ok) return;
+      if (r.started) {
+        fmIdxRender({ indexed: false, refreshing: true });
+        clearTimeout(fmIdxWarmTimer);
+        fmIdxWarmTimer = setTimeout(() => { if (fmIdxPath === path) fmIdxStatus(path); }, 1500);
+      } else {
+        fmIdxRender({ indexed: true, entries: r.entries, build_ms: r.build_ms, age_s: 0, refreshing: !!r.refreshing, truncated: r.truncated });
+      }
+    });
+  }
   loaders.files = () => { fmLoad(fmCurrent || "/"); fmTaskResume(); };
   async function fmLoad(path) {
     const j = await api("/api/files/list?path=" + encodeURIComponent(path || "/"));
@@ -73,6 +107,7 @@
     lcEnsuredDirs.add(j.path);
     j.entries.forEach((e) => { if (e.type === "dir") lcEnsuredDirs.add(e.path); });
     $("fmUp").disabled = j.path === "/";
+    if (fmIdxPath !== j.path) fmWarm(j.path);
     const rows = j.entries.map((e) => {
       const icon = e.type === "dir" ? "📁" : e.type === "link" ? "🔗" : "📄";
       const nameHtml = e.type === "dir"
@@ -125,13 +160,15 @@
   bind("fmRefresh", "click", () => fmLoad(fmCurrent));
   async function fmSearch() {
     const q = (($("fmSearchQ") && $("fmSearchQ").value) || "").trim();
-    if (!q) { fmLoad(fmCurrent); return; }
+    if (!q) { fmSearchMode = false; fmLoad(fmCurrent); return; }
     const btn = $("fmSearchGo");
     busy(btn, true, T("搜索中…"));
     try {
       const j = await api("/api/files/search?path=" + encodeURIComponent(fmCurrent) + "&q=" + encodeURIComponent(q));
       if (!j.ok) { toast(j.error || T("搜索失败"), false); return; }
       fmSearchMode = true;
+      if (j.index) fmIdxPath = j.path;
+      fmIdxRender(j.index ? { indexed: true, entries: j.index.entries, build_ms: j.index.build_ms, age_s: j.index.age_s, refreshing: j.index.refreshing, truncated: j.truncated } : null, j.elapsed_ms);
       $("fmPath").textContent = T("{path} · 搜索「{q}」 · {n} 个结果{suffix}", { path: j.path, q: q, n: j.count, suffix: j.truncated ? T("（已截断）") : "" });
       const rows = j.results.map((e) => {
         const icon = e.type === "dir" ? "📁" : e.type === "link" ? "🔗" : "📄";
@@ -156,6 +193,18 @@
   }
   bind("fmSearchGo", "click", fmSearch);
   bind("fmSearchQ", "keydown", (e) => { if (e.key === "Enter") fmSearch(); });
+  bind("fmIdxRefresh", "click", async () => {
+    const btn = $("fmIdxRefresh");
+    busy(btn, true, T("重建中…"));
+    const r = await post("/api/files/index/refresh", { path: fmCurrent });
+    busy(btn, false);
+    toast(r.message || r.error || T(r.ok ? "索引已刷新" : "索引刷新失败"), r.ok);
+    if (r.ok) {
+      fmIdxPath = fmCurrent;
+      fmIdxRender({ indexed: true, entries: r.entries, build_ms: r.build_ms, age_s: 0, refreshing: false, truncated: r.truncated });
+      if (fmSearchMode) fmSearch();
+    }
+  });
   /* ---- 下载任务弹窗 ---- */
   let fmTaskTab = "running";
   let fmTaskTimer = null;

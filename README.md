@@ -27,7 +27,8 @@ Docker / libvirt 虚拟机启停、海外 IP 拦截（nftables）与数据库备
 - 右侧「服务器」目录：直接拖入即上传到当前目录，或把左侧条目拖到右侧修改目标目录
 - **流式下载**：单个文件不限大小，支持 HTTP `Range`（浏览器断点续传可用）
 - **打包下载**：目录行一键由服务端边读边写 zip 流（不落盘，保留空目录与中文文件名，跳过符号链接）
-- 在线编辑文本文件、按文件名递归搜索、新建目录/文件、重命名、删除
+- 在线编辑文本文件、**按文件名递归搜索（带内存索引加速）**：首次扫描后缓存目录树（stale-while-revalidate，5 分钟过期后先用旧索引秒回并后台刷新；搜索子目录可直接复用祖先索引；支持「重建索引」手动刷新；文件增删改名后自动失效）、新建目录/文件、重命名、删除  
+  接口：`GET /api/files/search?path=&q=`（返回 `elapsed_ms` 与 `index` 信息）、`GET /api/files/index/status?path=`、`POST /api/files/index/warm|refresh {path}`
 - 按链接下载到当前目录：`http/https/ftp`、`magnet` 磁力、`.torrent` 种子、`thunder://` 迅雷、`ed2k://` 电驴
   （GitHub 链接自动尝试加速镜像；HTTP/FTP/磁力走 `aria2c`，电驴走 `amuled`，需系统自行安装），带「下载任务」弹窗
 - 受保护路径（系统顶层目录 + `disk_mounts`）不可删除/重命名
@@ -42,7 +43,7 @@ Docker / libvirt 虚拟机启停、海外 IP 拦截（nftables）与数据库备
 - **磁盘网络**：磁盘/块设备/网卡/监听端口（端口搜索）信息
 - **自动纠错**：失败 systemd 单元、磁盘占用、可用内存等自检项，支持一键修复（reset-failed / 重启、apt clean、释放页缓存等）
 - **网页 SSH 终端**：右上角「SSH 控制台」，WebSocket + PTY 直连本机 shell，一次性短期令牌鉴权
-- **AI 助手（本地大模型）**：服务器本机运行 `llama.cpp` `llama-server`（`deploy/ayane-llm.service`）加载 DeepSeek-R1-Distill-Qwen-1.5B（Q4_K_M），暴露 OpenAI 兼容 API（`http://127.0.0.1:8080/v1`）
+- **AI 助手（本地大模型）**：服务器本机运行 `llama.cpp` `llama-server`（`deploy/ayane-llm.service`），以 **router 模式**（`--models-dir /opt/ayane-llm/models`）同时提供目录下所有 GGUF 模型（默认 DeepSeek-R1-Distill-Qwen-1.5B Q4_K_M，可再放入其它模型如 abliterated 无审查版本，面板「模型」下拉自动列出，按需加载），暴露 OpenAI 兼容 API（`http://127.0.0.1:8080/v1`）
   - 面板「AI 助手」页：多轮对话（历史存浏览器 localStorage）、模型选择、**深度思考**（展示模型 `reasoning_content` 推理过程）、**联网搜索**（模型输出 `[[SEARCH: 关键词]]` 时后端用 Bing RSS 检索并回填结果再回答，最多 3 轮）
   - 接口：`GET /api/ai/status`、`GET /api/ai/search?q=&limit=`、`POST /api/ai/chat {messages, model?, think?, search?}`；`config.json` 可配 `ai_base_url`（默认 `http://127.0.0.1:8080/v1`）、`ai_api_key`、`ai_model`、`ai_timeout`、`ai_search_results`、`ai_max_rounds`
 - **安全守护（恶意脚本防护）**：`tools/ayane-script-guard.py`（零依赖 Python 守护，systemd 常驻，默认每 60 秒扫描）
