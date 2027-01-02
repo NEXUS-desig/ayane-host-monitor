@@ -5,8 +5,8 @@ LOG_DIR=/var/log/ayane-clamav
 QUAR_DIR=/var/lib/ayane-script-guard/clamav-quarantine
 mkdir -p "$LOG_DIR" "$QUAR_DIR"
 LOG="$LOG_DIR/scan.log"
-TARGETS=("/sas-ubuntu2/网站")
-for d in /sas-ubuntu1/mcsmanager/daemon/data/InstanceData/*/plugins; do
+TARGETS=("/var/www")
+for d in /opt/mcsmanager/daemon/data/InstanceData/*/plugins; do
   [ -d "$d" ] && TARGETS+=("$d")
 done
 {

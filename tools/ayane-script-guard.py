@@ -27,7 +27,7 @@ import time
 VERSION = "1.0.0"
 DEFAULT_CONFIG = "/etc/ayane-script-guard/config.json"
 DEFAULTS = {
-    "watch_dirs": ["/sas-ubuntu2/网站"],
+    "watch_dirs": ["/var/www"],
     "tmp_dirs": ["/tmp", "/var/tmp", "/dev/shm"],
     "state_dir": "/var/lib/ayane-script-guard",
     "log_dir": "/var/log/ayane-script-guard",
