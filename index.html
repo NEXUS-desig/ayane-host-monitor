@@ -823,8 +823,29 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
   <section class="tab-pane" id="pane-ai">
     <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#8f897f"></span><h2>AI 设置（API / 提示词）</h2></div><span class="panel-sub" id="aiSetSub" data-no-i18n>--</span></div>
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>本地 AI 助手</h2></div><span class="panel-sub" id="aiSub">--</span></div>
       <div class="panel-pad">
+        <div class="ai-bar">
+          <label>模型 <select class="ctrl" id="aiModel"></select></label>
+          <label><input type="checkbox" id="aiThink" checked> 深度思考</label>
+          <label><input type="checkbox" id="aiSearch"> 联网搜索</label>
+          <label><input type="checkbox" id="aiRag" checked> 知识库</label>
+          <label title="百科/推理题/计算/编程/项目开发等难题自动交给云端模型回答；闲聊仍用本地模型"><input type="checkbox" id="aiEnhance" checked> 云增强</label>
+          <button class="ctrl" id="aiClear" type="button">清空对话</button>
+          <button class="ctrl" id="aiRefresh" type="button">刷新状态</button>
+          <span class="panel-hint" id="aiRagInfo" style="margin:0"></span>
+        </div>
+        <div class="panel-hint" id="aiHint">内置能力：计算器（精确算式）、实时时间/日期、天气（wttr.in 实时）、按关键词联网搜索（仅明确需要实时信息时触发）、知识库 RAG；勾选「云增强」后，本地模型遇到知识百科/推理题/编程/项目开发/翻译写作等难题会自动交由云端 deepseek-flash 回答（回答下方会标注 ☁ 云增强）。可在下方「AI 设置」里自定义温度 / Top-P / 最大长度 / 重复惩罚 / 线程数 / 上下文长度 / Flash Attention / 系统提示词；每次回答结束会显示生成速度与总 Token 数。</div>
+        <div class="ai-log" id="aiLog" style="margin-top:10px"></div>
+        <div class="ai-compose">
+          <textarea id="aiInput" placeholder="输入问题…（Ctrl+Enter 发送）" spellcheck="false"></textarea>
+          <button class="ctrl primary" id="aiSend" type="button">发送</button>
+        </div>
+      </div>
+    </div>
+  </section>    <div class="panel">
+      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#8f897f"></span><h2>AI 设置（API / 提示词）</h2></div><span class="panel-sub" id="aiSetSub" data-no-i18n>--</span><button class="ctrl" id="aiSetToggle" type="button" style="margin-left:auto">展开设置</button></div>
+      <div class="panel-pad" id="aiSetBody" style="display:none">
         <div class="kv-grid">
           <div><div class="panel-hint" style="margin:0 0 4px">本地 AI 地址（llama.cpp）</div><input class="fm-input" id="aiSetLocalBase" placeholder="http://127.0.0.1:8080/v1" spellcheck="false" autocomplete="off"></div>
           <div><div class="panel-hint" style="margin:0 0 4px">本地 API Key（llama-server --api-key）</div><input class="fm-input" id="aiSetLocalKey" type="password" placeholder="留空 = 保持不变" spellcheck="false" autocomplete="new-password"></div>
@@ -855,26 +876,6 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
           <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px"><input type="checkbox" id="aiSetClearKey"> 清除已保存的云端 Key</label>
           <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px"><input type="checkbox" id="aiSetClearLocalKey"> 清除已保存的本地 Key</label>
           <span class="panel-hint" id="aiSetHint" style="margin:0"></span>
-        </div>
-      </div>
-    </div>
-    <div class="panel">
-      <div class="panel-head"><div class="panel-title"><span class="dot" style="background:#59d499"></span><h2>本地 AI 助手</h2></div><span class="panel-sub" id="aiSub">--</span></div>
-      <div class="panel-pad">
-        <div class="ai-bar">
-          <label>模型 <select class="ctrl" id="aiModel"></select></label>
-          <label><input type="checkbox" id="aiThink" checked> 深度思考</label>
-          <label><input type="checkbox" id="aiSearch"> 联网搜索</label>
-          <label><input type="checkbox" id="aiRag" checked> 知识库</label>
-          <button class="ctrl" id="aiClear" type="button">清空对话</button>
-          <button class="ctrl" id="aiRefresh" type="button">刷新状态</button>
-          <span class="panel-hint" id="aiRagInfo" style="margin:0"></span>
-        </div>
-        <div class="panel-hint" id="aiHint">云端模型（☁）走 DeepSeek 官方 API，deepseek-flash ≈130 tok/s、deepseek-v4-pro ≈78 tok/s；本地模型受 CPU 限制（Ayane-Chat 1.5B ≈8–9 tok/s）。可在上方「AI 设置」里自定义温度 / Top-P / 最大长度 / 重复惩罚 / 线程数 / 上下文长度 / Flash Attention / 系统提示词；每次回答结束会显示生成速度与总 Token 数。</div>
-        <div class="ai-log" id="aiLog" style="margin-top:10px"></div>
-        <div class="ai-compose">
-          <textarea id="aiInput" placeholder="输入问题…（Ctrl+Enter 发送）" spellcheck="false"></textarea>
-          <button class="ctrl primary" id="aiSend" type="button">发送</button>
         </div>
       </div>
     </div>
@@ -967,7 +968,7 @@ html[data-theme="light"] #pane-files .act.danger{color:var(--fm-bad-text);border
 
 <script src="/static/xterm.js"></script>
 <script src="/static/addon-fit.js"></script>
-<script src="/static/ayane-i18n-data.js?v=20270103a"></script>
+<script src="/static/ayane-i18n-data.js?v=20270103c"></script>
 <script src="/static/ayane-i18n.js?v=20261231a"></script>
 <script>
 (function(){
@@ -1428,6 +1429,6 @@ window.addEventListener("resize",()=>{ if(termOverlay.classList.contains("open")
 window.addEventListener("ayane:lang",()=>{ try{ if(typeof fetchData==="function" && !paused) fetchData(); }catch(e){} });
 })();
 </script>
-<script src="/static/ops.js?v=20270103a"></script>
+<script src="/static/ops.js?v=20270103c"></script>
 </body>
 </html>

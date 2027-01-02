@@ -1654,6 +1654,14 @@
     $("aiSetHint").textContent = T("设置保存在服务器 config.json，保存后立即生效");
   }
   bind("aiSetReload", "click", () => aiLoadSettings());
+  bind("aiSetToggle", "click", () => {
+    const body = $("aiSetBody");
+    const btn = $("aiSetToggle");
+    if (!body || !btn) return;
+    const open = body.style.display === "none";
+    body.style.display = open ? "" : "none";
+    btn.textContent = open ? T("收起设置") : T("展开设置");
+  });
   bind("aiSetSave", "click", async () => {
     const btn = $("aiSetSave");
     const numVal = (id) => { const el = $(id); if (!el) return ""; const v = String(el.value || "").trim(); return v === "" ? "" : Number(v); };
@@ -1698,9 +1706,9 @@
     $("aiSub").innerHTML = j.reachable
       ? '<span class="badge ok"><i></i>' + esc(T("AI 在线")) + '</span> <span class="badge">' + esc(String(j.model || "").split("/").pop() || "model") + "</span>" + (cloudReady ? ' <span class="badge ok no-i18n"><i></i>☁ DeepSeek V4.1</span>' : "")
       : '<span class="badge bad"><i></i>' + esc(T("AI 不可用")) + "</span>";
-    $("aiHint").textContent = j.reachable
-      ? T("云端模型（☁）走 DeepSeek 官方 API，实测 deepseek-flash ≈130 tok/s、deepseek-v4-pro ≈78 tok/s（每秒远超 60 token）；本地模型受 CPU 限制（1.5B ≈19 tok/s，9B ≈2.5 tok/s）。可在上方「AI 设置」里随时修改 API 地址 / Key / 默认模型 / 系统提示词。")
-      : T("无法连接本地 AI 服务（{url}）{err}：请确认 ayane-llm 服务已启动。", { url: j.base_url || "", err: j.error ? "：" + j.error : "" });
+    if (!j.reachable) {
+      $("aiHint").textContent = T("无法连接本地 AI 服务（{url}）{err}：请确认 ayane-llm 服务已启动。", { url: j.base_url || "", err: j.error ? "：" + j.error : "" });
+    }
   }
   function aiRender() {
     const box = $("aiLog");
@@ -1728,7 +1736,7 @@
         inner += '<details class="ai-src-wrap" open><summary>' + esc(T("知识库引用（{n} 条）", { n: m.rags.length })) + "</summary>" + ritems + "</details>";
       }
       if (m.content) inner += '<div>' + esc(m.content || "") + "</div>";
-      if (m.stats && m.stats.tokens) inner += '<div class="ai-stats" style="margin-top:6px;font-size:11px;color:var(--muted);opacity:.9">⚡ ' + esc(String((m.stats.tps || 0).toFixed ? m.stats.tps.toFixed(1) : m.stats.tps)) + ' Token/s · ' + esc(T("总计 {n} Token", { n: m.stats.tokens })) + "</div>";
+      if (m.stats && m.stats.tokens) inner += '<div class="ai-stats" style="margin-top:6px;font-size:11px;color:var(--muted);opacity:.9">⚡ ' + esc(String((m.stats.tps || 0).toFixed ? m.stats.tps.toFixed(1) : m.stats.tps)) + ' Token/s · ' + esc(T("总计 {n} Token", { n: m.stats.tokens })) + (m.cloud ? ' · ☁ ' + esc(T("云增强")) + ' ' + esc(m.cloud_model || "") : "") + "</div>";
       if (m.error) inner += '<div style="margin-top:8px"><button class="ctrl" type="button" data-ai-retry="1">↻ ' + esc(T("重试")) + "</button></div>";
       return '<div class="ai-msg assistant' + (m.error ? " err" : "") + '">' + inner + "</div>";
     }).join("");
@@ -1755,6 +1763,7 @@
       think: !!($("aiThink") && $("aiThink").checked),
       search: !!($("aiSearch") && $("aiSearch").checked),
       rag: !!($("aiRag") && $("aiRag").checked),
+      enhance: !!($("aiEnhance") && $("aiEnhance").checked),
     };
     if (!payload.messages.length) return;
     aiBusy = true;
@@ -1822,6 +1831,7 @@
         if (doneEv.searches && doneEv.searches.length) live.searches = doneEv.searches;
         if (doneEv.rag_sources) live.rags = doneEv.rag_sources;
         if (doneEv.stats) live.stats = doneEv.stats;
+        if (doneEv.enhanced) { live.cloud = true; live.cloud_model = doneEv.effective_model || "deepseek-flash"; }
         finished = true;
       } else if (!live.content && !live.reasoning) {
         live.error = true;

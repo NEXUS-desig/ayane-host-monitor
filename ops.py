@@ -1,4 +1,5 @@
 """Host monitor ops: geo block, file manager, users, ssh info, services, logs, updates, system, diagnose."""
+import ast
 import base64
 import grp
 import hashlib
@@ -20,6 +21,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, unquote, urlsplit
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -3777,11 +3779,83 @@ def _strip_html(text):
     return re.sub(r"\s+", " ", html_lib.unescape(text)).strip()
 
 
+_WEATHER_ZH = {
+    "sunny": "晴", "clear": "晴", "partly cloudy": "多云", "cloudy": "多云", "overcast": "阴",
+    "mist": "薄雾", "fog": "雾", "freezing fog": "冻雾", "patchy rain possible": "局部可能有雨",
+    "patchy rain nearby": "周边有零星小雨", "light drizzle": "毛毛雨", "light rain": "小雨",
+    "moderate rain": "中雨", "heavy rain": "大雨", "light rain shower": "小阵雨",
+    "moderate or heavy rain shower": "中到大阵雨", "thundery outbreaks possible": "可能有雷阵雨",
+    "patchy light rain with thunder": "局部雷阵雨", "light snow": "小雪", "moderate snow": "中雪",
+    "heavy snow": "大雪", "blizzard": "暴雪", "sleet": "雨夹雪", "haze": "霾",
+    "smoky haze": "烟霾", "patchy light drizzle": "零星毛毛雨", "light freezing rain": "小冻雨",
+    "moderate or heavy rain with thunder": "中到大雷雨", "patchy light rain": "零星小雨",
+}
+
+
+def _weather_zh(desc):
+    d = str(desc or "").strip()
+    return _WEATHER_ZH.get(d.lower(), d or "未知")
+
+
+def _weather_search(q, max_results=5):
+    """识别天气类查询并从 wttr.in 取实时天气（失败返回 None 走 Bing）。"""
+    s = str(q or "")
+    if not re.search(r"天气|气温|温度|下雨|下雪|台风|冷不冷|热不热", s):
+        return None
+    city = ""
+    m = re.search(r"(?:查询|查一下|查查|看看|今天|今日|明天|现在|最近)?\s*([\u4e00-\u9fa5]{2,10}|[A-Za-z][A-Za-z\s]{1,20})\s*(?:今天|今日|明天|现在|最近)?\s*(?:的)?(?:天气|气温|温度|下雨|下雪|冷不冷|热不热)", s)
+    if m:
+        city = m.group(1).strip()
+    if not city:
+        m2 = re.search(r"(?:天气|气温|温度)\s*([\u4e00-\u9fa5]{2,10}|[A-Za-z][A-Za-z\s]{1,20})", s)
+        if m2:
+            city = m2.group(1).strip()
+    city = re.sub(r"^(请问|今天|今日|明天|现在|最近|那边|这边|查询|查一下|查查|看看)+", "", city).strip()
+    city = re.sub(r"(今天|今日|明天|现在|最近|那边|这边|的)+$", "", city).strip()
+    if not city or city in ("怎么样", "如何", "多少", "如何呢", "好不好"):
+        return None
+    try:
+        url = "https://wttr.in/%s?format=j1&lang=zh" % quote(city)
+        req = urllib.request.Request(url, headers={"User-Agent": "curl/8.0"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = json.loads(r.read(512 * 1024).decode("utf-8", "replace"))
+        cc = (data.get("current_condition") or [{}])[0]
+        days = data.get("weather") or []
+        def _desc(cond):
+            lz = cond.get("lang_zh") or []
+            if lz and isinstance(lz, list) and lz[0].get("value"):
+                return _weather_zh(lz[0]["value"])
+            wd = cond.get("weatherDesc") or []
+            return _weather_zh(wd[0].get("value") if wd else "")
+        cur = _desc(cc)
+        parts = ["%s当前天气：%s，气温 %s℃，体感 %s℃，湿度 %s%%，风速 %s km/h" % (
+            city, cur, cc.get("temp_C", "?"), cc.get("FeelsLikeC", "?"), cc.get("humidity", "?"), cc.get("windspeedKmph", "?"))]
+        if days:
+            d0 = days[0]
+            parts.append("今天 %s~%s℃" % (d0.get("mintempC", "?"), d0.get("maxtempC", "?")))
+            hh0 = d0.get("hourly") or []
+            if len(hh0) > 4 and hh0[4].get("weatherDesc"):
+                parts.append("白天%s" % _weather_zh((hh0[4].get("weatherDesc") or [{}])[0].get("value")))
+        if len(days) > 1:
+            d1 = days[1]
+            hh = d1.get("hourly") or []
+            desc1 = _weather_zh((hh[4].get("weatherDesc") or [{}])[0].get("value")) if len(hh) > 4 and hh[4].get("weatherDesc") else "?"
+            parts.append("明天 %s %s~%s℃" % (desc1, d1.get("mintempC", "?"), d1.get("maxtempC", "?")))
+        snippet = "；".join(parts) + "。"
+        return {"ok": True, "query": q, "engine": "wttr.in", "error": "",
+                "results": [{"title": "实时天气：%s（wttr.in）" % city, "url": "https://wttr.in/%s" % quote(city), "snippet": snippet[:500]}]}
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def web_search(query, max_results=5):
     q = str(query or "").strip()[:200]
     if not q:
         return {"ok": False, "error": "搜索关键词为空", "query": "", "results": []}
     max_results = max(1, min(10, int(max_results or 5)))
+    wx = _weather_search(q, max_results)
+    if wx and wx.get("ok"):
+        return wx
     url = "https://www.bing.com/search?format=rss&setlang=zh-CN&count=%d&q=%s" % (max_results, quote(q))
     results = []
     last_err = ""
@@ -3928,9 +4002,170 @@ _AI_SEARCH_INTENT = re.compile(
 )
 _AI_NO_SEARCH = re.compile(
     r"讲.{0,3}(笑话|故事|段子)|写.{0,6}(诗|作文|代码|函数|程序|文案|祝福|文案|小说|总结)|"
-    r"翻译|等于几|算一下|计算|解释一下|什么是|是什么|怎么写|怎么理解|举例|列.{0,2}举|",
+    r"翻译|等于几|算一下|计算|解释一下|什么是|是什么|怎么写|怎么理解|举例|列.{0,2}举",
     re.I,
 )
+
+
+def _ai_search_keywords(query):
+    """把口语问题提炼成搜索关键词，避免把整句寒暄/疑问词丢给搜索引擎导致乱搜。"""
+    s = str(query or "").strip()
+    orig = s
+    s = re.sub(r"^(请问一下|请问|请帮我|帮我|帮忙|麻烦|我想知道|想知道|告诉我|能不能|可以|你能|你可以|请)+", "", s)
+    s = re.sub(r"(搜索一下|搜一下|搜索|查一下|查查|上网查|百度一下|google一下|必应一下|看一下|说说|讲讲|介绍一下|介绍下)", " ", s, flags=re.I)
+    s = re.sub(r"[，。！？!?,.~～…；;：:、（）()\"'“”‘’]+", " ", s)
+    s = re.sub(r"(怎么样|怎么样呢|是多少|是什么|怎么|如何|为什么|多少|哪些|哪个|哪里|哪儿|吗|呢|啊|呀|吧|的|了|是|我|你|我们|你们|一下|一个|这个|那个|请问)", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    s = s[:48].strip()
+    return s or orig[:48]
+
+
+def _calc_eval(expr):
+    funcs = {"sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "tan": math.tan, "asin": math.asin,
+             "acos": math.acos, "atan": math.atan, "log": math.log, "log10": math.log10, "ln": math.log,
+             "exp": math.exp, "abs": abs, "round": round, "floor": math.floor, "ceil": math.ceil,
+             "pow": pow, "fact": math.factorial}
+    consts = {"pi": math.pi, "e": math.e}
+    node = ast.parse(expr, mode="eval")
+
+    def ev(n):
+        if isinstance(n, ast.Expression):
+            return ev(n.body)
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return n.value
+        if isinstance(n, ast.UnaryOp):
+            v = ev(n.operand)
+            if isinstance(n.op, ast.USub):
+                return -v
+            if isinstance(n.op, ast.UAdd):
+                return +v
+            raise ValueError("op")
+        if isinstance(n, ast.BinOp):
+            a, b = ev(n.left), ev(n.right)
+            if isinstance(n.op, ast.Add):
+                return a + b
+            if isinstance(n.op, ast.Sub):
+                return a - b
+            if isinstance(n.op, ast.Mult):
+                return a * b
+            if isinstance(n.op, ast.Div):
+                return a / b
+            if isinstance(n.op, ast.FloorDiv):
+                return a // b
+            if isinstance(n.op, ast.Mod):
+                return a % b
+            if isinstance(n.op, ast.Pow):
+                if abs(b) > 10000:
+                    raise ValueError("too big")
+                return a ** b
+            raise ValueError("op")
+        if isinstance(n, ast.Name) and n.id in consts:
+            return consts[n.id]
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in funcs and not n.keywords:
+            args = [ev(a) for a in n.args]
+            if len(args) > 2:
+                raise ValueError("args")
+            return funcs[n.func.id](*args)
+        raise ValueError("unsupported")
+
+    return ev(node)
+
+
+def _ai_calc(query):
+    """安全计算器：解析纯算式/中文计算题，返回 {"expr","result"}；不是纯计算返回 None。"""
+    s = str(query or "").strip()
+    if not s:
+        return None
+    t = s.replace("×", "*").replace("÷", "/").replace("－", "-").replace("＋", "+").replace("（", "(").replace("）", ")").replace("^", "**")
+    t = re.sub(r"等于(几|多少|什么)?[？?。!！\s]*$", "", t)
+    t = re.sub(r"(请问)?(是)?(多少|几)[？?。!！\s]*$", "", t)
+    t = re.sub(r"^(请问|请|帮我|麻烦|帮忙)?\s*(计算一下|计算|算一下|算算|求一下|求|解)\s*", "", t)
+    t = re.sub(r"([0-9.]+)\s*的\s*([0-9]+)\s*次方", r"\1**\2", t)
+    t = re.sub(r"([0-9.]+)\s*的平方", r"\1**2", t)
+    t = re.sub(r"([0-9.]+)\s*的立方", r"\1**3", t)
+    t = re.sub(r"根号\s*([0-9.]+)", r"sqrt(\1)", t)
+    t = t.strip(" ？?。!！,，")
+    if not re.search(r"\d", t) or len(t) > 120:
+        return None
+    if not re.fullmatch(r"[0-9a-zA-Z_\.\s\+\-\*/%\(\)**,]+", t):
+        return None
+    if not re.search(r"[\+\-\*/%]|sqrt|sin|cos|tan|log|ln|exp|pow|abs|round|floor|ceil|fact|\*\*", t):
+        return None
+    try:
+        val = _calc_eval(t)
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(val, complex) or isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, float):
+        if val != val or val in (float("inf"), float("-inf")):
+            return None
+        if abs(val - round(val)) < 1e-9:
+            val_s = str(int(round(val)))
+        else:
+            val_s = "%.10g" % val
+    else:
+        val_s = str(val)
+    return {"expr": t, "result": val_s}
+
+
+def _ai_realtime(query):
+    """时间/日期/星期类问题直接由服务器时钟给出北京时间，避免模型瞎猜。"""
+    s = str(query or "").strip()
+    if not s:
+        return ""
+    now = datetime.now(timezone(timedelta(hours=8)))
+    wd = "一二三四五六日"[now.weekday()]
+    if re.search(r"(几点|几时|什么时间|现在时间|当前时间|现在几点|今天时间)", s):
+        return now.strftime("%Y-%m-%d %H:%M:%S") + "（北京时间 UTC+8，星期" + wd + "）"
+    if re.search(r"(今天|今日|现在|当前).*(几号|日期|星期几|周几|哪一天|什么日子|几月几号)|^(今天|今日)?(几号|几月几号|星期几|周几|日期)$|今天几号|今天星期几|今天周几", s):
+        return now.strftime("%Y年%m月%d日 %H:%M") + "（北京时间 UTC+8，星期" + wd + "）"
+    return ""
+
+
+_AI_CODE_RE = re.compile(
+    r"代码|编程|函数|脚本|程序|项目|开发|实现|报错|异常|debug|bug|修复|重构|接口|api|框架|算法|数据结构|"
+    r"单元测试|python|javascript|typescript|java|golang|c\+\+|rust|react|vue|sql|docker|git|正则|shell|bash|"
+    r"爬虫|多线程|并发|优化性能|设计模式|后端|前端|数据库设计|写.{0,6}(个|一个).{0,10}(程序|工具|类|模块|组件|服务|网站|应用)",
+    re.I,
+)
+_AI_REASON_RE = re.compile(r"推理|证明|逻辑|解方程|方程|概率|数列|排列|组合|奥数|次方|平方|立方|根号|"
+                           r"计算|等于几|等于多少|乘以|除以|加上|减去|求.{0,8}(面积|体积|速度|概率|解|值)|分析一下|比较.{0,12}(优缺点|区别)|优缺点")
+_AI_KNOW_RE = re.compile(r"什么是|是什么|介绍一下|解释一下|解释|原理|百科|历史|科普|为什么|区别|对比|比较|"
+                         r"定义|概念|是谁|哪里|哪一年|何时|怎么回事|有什么影响|有什么用|怎么形成|如何工作")
+_AI_WRITE_RE = re.compile(r"翻译|改写|润色|总结一下|写.{0,6}(文章|作文|诗|故事|报告|文案|邮件|方案|计划|简历|演讲稿)")
+_AI_PUZZLE_RE = re.compile(r"脑筋急转弯|谜语|推理题|逻辑题|智力题|找规律|思考题")
+
+
+def _ai_complex(query):
+    """判断问题是否属于需要更强模型的知识百科/推理计算/编程项目/写作类（用于本地模型自动云增强）。"""
+    s = str(query or "").strip()
+    if _ai_smalltalk(s) or len(s) < 5:
+        return False
+    if re.search(r"数据库备份|nginx|frp|监控面板|漏洞预警|服务器|备份恢复|运维", s, re.I) and not _AI_CODE_RE.search(s):
+        # 本地知识库能答的运维问题优先本地 + RAG
+        return False
+    if _AI_CODE_RE.search(s) or _AI_REASON_RE.search(s) or _AI_KNOW_RE.search(s) or _AI_WRITE_RE.search(s) or _AI_PUZZLE_RE.search(s):
+        return True
+    return False
+
+
+def _ai_direct_answer(query):
+    """纯时间/日期/纯算式问题直接由程序给出精确答案，不经过模型，避免小模型算错或改日期。"""
+    s = str(query or "").strip()
+    if not s:
+        return ""
+    rt = _ai_realtime(s)
+    if rt:
+        rest = re.sub(r"(请问|请|告诉我|现在|当前|目前|今天|今日|的|是|了|吗|呢|吧|啊|一下|时间|日期|几点|几时|什么|几号|几月几号|星期几|周几|哪一天|什么日子|哪年|今年|[？?。!！,，\s])", "", s)
+        if not rest:
+            if re.search(r"几点|几时|什么时间|时间", s):
+                return "现在是北京时间 %s。" % rt.split("（")[0].strip()
+            return "今天是 %s。" % rt
+    c = _ai_calc(s)
+    if c:
+        return "%s = %s" % (c["expr"].replace("**", "^"), c["result"])
+    return ""
 
 
 def _ai_need_web_search(query):
@@ -3995,6 +4230,18 @@ def ai_chat(payload):
         base_url, api_key, real_model, provider = _ai_resolve(cfg, model)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)[:200]}
+    _dans = _ai_direct_answer(messages[-1]["content"])
+    if _dans:
+        return {"ok": True, "reply": _dans, "reasoning": "", "searches": [], "rag_sources": [], "model": model,
+                "provider": provider, "effective_model": real_model, "enhanced": False, "elapsed_ms": 0,
+                "stats": {"tokens": 0, "seconds": 0.0, "tps": 0.0, "prompt_tokens": 0}, "usage": {}}
+    enhanced = False
+    if provider == "local" and bool(payload.get("enhance", False)) and cfg.get("cloud_api_key") and _ai_complex(messages[-1]["content"]):
+        try:
+            base_url, api_key, real_model, provider = _ai_resolve(cfg, "cloud/deepseek-flash")
+            enhanced = True
+        except Exception:  # noqa: BLE001
+            pass
     model_ctx = _ai_model_ctx(cfg, real_model) if provider == "local" else 0
     small_ctx = 0 < model_ctx <= 1024
     if provider == "local":
@@ -4027,6 +4274,13 @@ def ai_chat(payload):
             sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答，不要输出 [[SEARCH]]。"
     if think and not small_ctx:
         sys_prompt += "\n深度思考模式：先简要推理再给出最终答案，回答保持简洁。"
+    if not small_ctx:
+        _calc = _ai_calc(messages[-1]["content"])
+        if _calc:
+            sys_prompt += "\n\n【计算器精确结果】%s = %s。回答计算问题时必须直接使用这个精确结果，不要自行心算。" % (_calc["expr"], _calc["result"])
+        _rt = _ai_realtime(messages[-1]["content"])
+        if _rt:
+            sys_prompt += "\n\n【当前时间】%s。回答时间/日期/星期问题时以此为准，不要猜测。" % _rt
     if small_ctx:
         last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
         budget = max(8, min(40, int((model_ctx - 110) / 3.0) - len(sys_prompt) - 8))
@@ -4048,7 +4302,7 @@ def ai_chat(payload):
     tok_counter = 0
     rounds = cfg["max_rounds"] if (search and provider == "cloud" and not small_ctx and not skip_retrieval) else 0
     if search and not small_ctx and not skip_retrieval and need_search:
-        q0 = re.sub(r"\s+", " ", messages[-1]["content"]).strip()[:120]
+        q0 = _ai_search_keywords(messages[-1]["content"])
         res0 = web_search(q0, cfg["search_results"])
         searches.append(res0)
         if res0.get("results"):
@@ -4100,7 +4354,7 @@ def ai_chat(payload):
         if search and rnd < rounds and queries:
             convo.append({"role": "assistant", "content": content})
             blocks = []
-            for q in queries[:2]:
+            for q in [_ai_search_keywords(x) for x in queries[:2]]:
                 res = web_search(q, cfg["search_results"])
                 searches.append(res)
                 if res.get("results"):
@@ -4130,6 +4384,9 @@ def ai_chat(payload):
         "searches": [{"query": s.get("query", ""), "ok": s.get("ok", False), "results": (s.get("results") or [])[:6]} for s in searches],
         "rag_sources": rag_sources,
         "model": model,
+        "provider": provider,
+        "effective_model": real_model,
+        "enhanced": enhanced,
         "elapsed_ms": int((time.time() - t0) * 1000),
         "stats": _stats,
         "usage": usage_total,
@@ -4172,6 +4429,20 @@ def ai_chat_stream(payload):
     except Exception as e:  # noqa: BLE001
         yield {"type": "error", "error": str(e)[:200]}
         return
+    _dans = _ai_direct_answer(messages[-1]["content"])
+    if _dans:
+        yield {"type": "content", "delta": _dans}
+        yield {"type": "done", "reply": _dans, "reasoning": "", "searches": [], "rag_sources": [], "model": model,
+               "provider": provider, "effective_model": real_model, "enhanced": False, "elapsed_ms": 0,
+               "stats": {"tokens": 0, "seconds": 0.0, "tps": 0.0, "prompt_tokens": 0}, "usage": {}}
+        return
+    enhanced = False
+    if provider == "local" and bool(payload.get("enhance", False)) and cfg.get("cloud_api_key") and _ai_complex(messages[-1]["content"]):
+        try:
+            base_url, api_key, real_model, provider = _ai_resolve(cfg, "cloud/deepseek-flash")
+            enhanced = True
+        except Exception:  # noqa: BLE001
+            pass
     model_ctx = _ai_model_ctx(cfg, real_model) if provider == "local" else 0
     small_ctx = 0 < model_ctx <= 1024
     if provider == "local":
@@ -4204,6 +4475,13 @@ def ai_chat_stream(payload):
             sys_prompt += "\n当前未开启联网搜索，请直接根据已有知识回答，不要输出 [[SEARCH]]。"
     if think and not small_ctx:
         sys_prompt += "\n深度思考模式：先简要推理再给出最终答案，回答保持简洁。"
+    if not small_ctx:
+        _calc = _ai_calc(messages[-1]["content"])
+        if _calc:
+            sys_prompt += "\n\n【计算器精确结果】%s = %s。回答计算问题时必须直接使用这个精确结果，不要自行心算。" % (_calc["expr"], _calc["result"])
+        _rt = _ai_realtime(messages[-1]["content"])
+        if _rt:
+            sys_prompt += "\n\n【当前时间】%s。回答时间/日期/星期问题时以此为准，不要猜测。" % _rt
     if small_ctx:
         last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
         budget = max(8, min(40, int((model_ctx - 110) / 3.0) - len(sys_prompt) - 8))
@@ -4225,7 +4503,7 @@ def ai_chat_stream(payload):
     tok_counter = 0
     rounds = cfg["max_rounds"] if (search and provider == "cloud" and not small_ctx and not skip_retrieval) else 0
     if search and not small_ctx and not skip_retrieval and need_search:
-        q0 = re.sub(r"\s+", " ", messages[-1]["content"]).strip()[:120]
+        q0 = _ai_search_keywords(messages[-1]["content"])
         yield {"type": "status", "message": "正在联网搜索：%s" % q0}
         res0 = web_search(q0, cfg["search_results"])
         searches.append(res0)
@@ -4331,7 +4609,7 @@ def ai_chat_stream(payload):
         if search and rnd < rounds and queries:
             convo.append({"role": "assistant", "content": round_content})
             blocks = []
-            for q in queries[:2]:
+            for q in [_ai_search_keywords(x) for x in queries[:2]]:
                 yield {"type": "status", "message": "正在联网搜索：%s" % q}
                 res = web_search(q, cfg["search_results"])
                 searches.append(res)
@@ -4363,6 +4641,9 @@ def ai_chat_stream(payload):
         "searches": [{"query": s.get("query", ""), "ok": s.get("ok", False), "results": (s.get("results") or [])[:6]} for s in searches],
         "rag_sources": rag_sources,
         "model": model,
+        "provider": provider,
+        "effective_model": real_model,
+        "enhanced": enhanced,
         "elapsed_ms": int((time.time() - t0) * 1000),
         "stats": _stats,
         "usage": usage_total,
